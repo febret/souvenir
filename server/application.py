@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from .auto_depth import AutoDepthGenerator
 from .auto_mask import AutoMaskGenerator
+from .auto_splat import SplatGenerator
 from .config import commentary_dir, library_id, load_settings, upload_dirname
 from .library import LibraryScanService, LibraryScanner
 from .routes import add_routes
@@ -48,6 +49,7 @@ def create_app(
     upload_dirname_override: str | None = None,
     auto_mask_generator: AutoMaskGenerator | None = None,
     auto_depth_generator: AutoDepthGenerator | None = None,
+    auto_splat_generator: SplatGenerator | None = None,
     tts_generator: TtsGenerator | None = None,
 ) -> FastAPI:
     settings = load_settings() if media_home is None else None
@@ -75,6 +77,7 @@ def create_app(
         app.state.library_scan.start()
         app.state.auto_mask_service.start()
         app.state.auto_depth_service.start()
+        app.state.auto_splat_service.start()
         if app.state.commentary_tts is not None:
             app.state.commentary_tts.start()
         try:
@@ -82,6 +85,7 @@ def create_app(
         finally:
             if app.state.commentary_tts is not None:
                 app.state.commentary_tts.stop()
+            app.state.auto_splat_service.stop()
             app.state.auto_depth_service.stop()
             app.state.auto_mask_service.stop()
             loop.set_exception_handler(previous_handler)
@@ -100,6 +104,7 @@ def create_app(
         upload_root=upload_root,
         auto_mask_generator=auto_mask_generator,
         auto_depth_generator=auto_depth_generator,
+        auto_splat_generator=auto_splat_generator,
         tts_generator=tts_generator,
     )
     _add_static_application(app)

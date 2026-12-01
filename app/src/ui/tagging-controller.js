@@ -60,10 +60,15 @@ export class TaggingController {
     this.tickerId = null;
     this.comboBannerTimerId = null;
     this.sessionRecordsBroken = 0;
+    this.statsOpen = false;
 
     this.elements = {
       shell: document.querySelector("#tagging-shell"),
+      header: document.querySelector(".tagging-header"),
       exit: document.querySelector("#exit-tagging"),
+      fullscreen: document.querySelector("#tagging-fullscreen"),
+      statsToggle: document.querySelector("#tagging-stats-toggle"),
+      sessionHud: document.querySelector("#tagging-session-hud"),
       continueBtn: document.querySelector("#tagging-continue"),
       confirmExitBtn: document.querySelector("#tagging-confirm-exit"),
       exitSummary: document.querySelector("#tagging-exit-summary"),
@@ -112,6 +117,11 @@ export class TaggingController {
     });
 
     this.handleKeydown = (event) => {
+      if (event.key === "Escape" && this.statsOpen && !this.document.fullscreenElement) {
+        event.preventDefault();
+        this.#setStatsOpen(false);
+        return;
+      }
       if (
         event.key !== " "
         && event.code !== "Space"
@@ -143,6 +153,16 @@ export class TaggingController {
     this.elements.continueBtn.addEventListener("click", () => this.#hideExitSummary());
     this.elements.confirmExitBtn.addEventListener("click", () => this.close());
     this.elements.nextBtn.addEventListener("click", () => this.#nextTag());
+    this.elements.fullscreen.addEventListener("click", () => this.#toggleFullscreen());
+    this.elements.statsToggle.addEventListener("click", () =>
+      this.#setStatsOpen(!this.statsOpen));
+    this.document.addEventListener("fullscreenchange", () => {
+      this.#syncFullscreenButton();
+      if (this.statsOpen) this.#positionSessionHud();
+    });
+    window.addEventListener("resize", () => {
+      if (this.statsOpen) this.#positionSessionHud();
+    });
     this.elements.commentaryToggle.addEventListener("change", () => {
       this.#setCommentaryEnabled(this.elements.commentaryToggle.checked);
     });
@@ -151,20 +171,29 @@ export class TaggingController {
       this.#setMaxTagsFilter(this.elements.maxTagsToggle.checked);
     });
     this.document.addEventListener("keydown", this.handleKeydown);
+    this.#syncFullscreenButton();
   }
 
   async open() {
     this.elements.shell.hidden = false;
     this.elements.shell.inert = false;
     this.#hideExitSummary();
+    this.#setStatsOpen(false);
     this.#setDeleteMode(false);
     this.#resetSessionStats();
+    this.#syncFullscreenButton();
     this.#startTicker();
     this.elements.exit.focus();
     await this.#loadAndStart();
   }
 
   close() {
+    const fullscreen = this.document.fullscreenElement;
+    if (fullscreen && (fullscreen === this.elements.shell || this.elements.shell.contains(fullscreen))) {
+      const result = this.document.exitFullscreen?.();
+      result?.catch?.(() => {});
+    }
+    this.#setStatsOpen(false);
     this.#stopTicker();
     if (this.comboBannerTimerId != null) {
       window.clearTimeout(this.comboBannerTimerId);
@@ -178,6 +207,48 @@ export class TaggingController {
     this.#stopCommentaryPlayback();
     this.elements.grid.querySelectorAll("video").forEach((video) => video.pause());
     this.onClose();
+  }
+
+  #fullscreenSupported() {
+    return typeof this.elements.shell.requestFullscreen === "function"
+      && typeof this.document.exitFullscreen === "function";
+  }
+
+  #toggleFullscreen() {
+    if (!this.#fullscreenSupported()) return;
+    if (this.document.fullscreenElement === this.elements.shell) {
+      const result = this.document.exitFullscreen();
+      result?.catch?.(() => {});
+      return;
+    }
+    const result = this.elements.shell.requestFullscreen();
+    result?.catch?.(() => {});
+  }
+
+  #syncFullscreenButton() {
+    const supported = this.#fullscreenSupported();
+    const active = supported && this.document.fullscreenElement === this.elements.shell;
+    this.elements.fullscreen.hidden = !supported;
+    this.elements.fullscreen.setAttribute("aria-pressed", String(active));
+    this.elements.fullscreen.setAttribute(
+      "aria-label",
+      active ? "Exit fullscreen" : "Enter fullscreen",
+    );
+    this.elements.fullscreen.title = active ? "Exit fullscreen" : "Enter fullscreen";
+    this.elements.fullscreen.classList.toggle("is-active", active);
+  }
+
+  #setStatsOpen(open) {
+    this.statsOpen = Boolean(open);
+    this.elements.sessionHud.hidden = !this.statsOpen;
+    this.elements.statsToggle.setAttribute("aria-expanded", String(this.statsOpen));
+    this.elements.statsToggle.classList.toggle("is-active", this.statsOpen);
+    if (this.statsOpen) this.#positionSessionHud();
+  }
+
+  #positionSessionHud() {
+    const headerBottom = this.elements.header?.getBoundingClientRect().bottom ?? 0;
+    this.elements.sessionHud.style.top = `${Math.max(0, headerBottom + 6)}px`;
   }
 
   #resetSessionStats() {

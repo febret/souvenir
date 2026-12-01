@@ -186,6 +186,16 @@ export class SpatialToolbar extends THREE.Group {
     this.snapshotStrip.position.set(-0.28, SNAPSHOT_ROW_Y, 0);
     this.controls.add(this.snapshotStrip);
 
+    this.shuffleButton = makeButton("Shuffle", "shuffle-media", {
+      width: 0.2,
+      height: 0.055,
+      textureResolutionScale: TOOLBAR_TEXTURE_RESOLUTION,
+    });
+    this.shuffleButton.position.set(0.37, SNAPSHOT_ROW_Y, 0);
+    this.shuffleButton.userData.gestureTarget = false;
+    exposeTextureSize(this.shuffleButton);
+    this.controls.add(this.shuffleButton);
+
     this.environmentMenu = this.#createEnvironmentMenu();
     this.environmentMenu.position.set(0, -0.55, 0.015);
     this.environmentMenu.visible = false;

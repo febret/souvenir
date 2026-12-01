@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.util
 import threading
 from collections import deque
 from dataclasses import dataclass
@@ -11,21 +10,17 @@ from typing import Literal, Protocol
 
 from PIL import Image, ImageOps
 
-from .masks import MaskStore
+from .comfyui import ComfyUiCancelled, ComfyUiClient, ComfyUiError, mask_workflow
+from .config import comfyui_settings
+from .masks import MaskStore, foreground_mask_rgba_png
 
 AutoMaskStatus = Literal["idle", "queued", "running", "completed", "failed", "cancelled"]
 DEFAULT_AUTO_MASK_DIMENSION = 512
 MAX_AUTO_MASK_DIMENSION = 2048
 AUTO_MASK_INFERENCE_MAX_DIMENSION = DEFAULT_AUTO_MASK_DIMENSION
 AUTO_MASK_DEFAULT_BLUR = 32
-BIREFNET_RUNTIME_DEPENDENCIES = (
-    "torch",
-    "torchvision",
-    "transformers",
-    "einops",
-    "kornia",
-    "timm",
-)
+AUTO_MASK_DEFAULT_THRESHOLD = 0.48
+COMFYUI_DEVICE = "comfyui"
 
 
 def _timestamp() -> str:
@@ -74,132 +69,118 @@ def _background_mask(
     return background
 
 
-def _resolve_device(requested: str) -> str:
-    if requested != "auto":
-        return requested
-    try:
-        import torch
-    except ImportError:
-        return "cpu"
-    return "cuda" if torch.cuda.is_available() else "cpu"
-
-
-def _missing_runtime_dependencies(packages: tuple[str, ...]) -> list[str]:
-    missing: list[str] = []
-    for package in packages:
-        if importlib.util.find_spec(package) is None:
-            missing.append(package)
-    return missing
+def _png_bytes(image: Image.Image) -> bytes:
+    output = BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
 
 
 class AutoMaskGenerator(Protocol):
     def generate(self, source: Path, *, max_dimension: int | None = None) -> tuple[bytes, str]: ...
 
+    def cancel(self) -> None: ...
+
     def close(self) -> None: ...
 
 
-class BiRefNetAutoMaskGenerator:
+class ComfyUiAutoMaskGenerator:
+    """Generate a BiRefNet background mask on the configured ComfyUI server."""
+
     def __init__(
         self,
         *,
-        model_id: str = "ZhengPeng7/BiRefNet",
-        device: Literal["auto", "cuda", "cpu"] = "auto",
+        client: ComfyUiClient | None = None,
+        model: str | None = None,
+        threshold: float = AUTO_MASK_DEFAULT_THRESHOLD,
         input_size: int = DEFAULT_AUTO_MASK_DIMENSION,
-        threshold: float = 0.48,
     ) -> None:
-        self.model_id = model_id
-        self.device = _resolve_device(device)
+        settings = comfyui_settings()
+        self._client = client or ComfyUiClient(settings.base_url, timeout=settings.timeout)
+        self.model = model or settings.mask_model
+        self.threshold = max(0.0, min(1.0, float(threshold)))
         self.input_size = min(MAX_AUTO_MASK_DIMENSION, max(1, int(input_size)))
-        self.threshold = threshold
-        self._model = None
-        self._torch = None
-        self._transforms = None
-
-    def _load(self) -> None:
-        if self._model is not None:
-            return
-        missing = _missing_runtime_dependencies(BIREFNET_RUNTIME_DEPENDENCIES)
-        if missing:
-            quoted = ", ".join(sorted(missing))
-            raise RuntimeError(
-                "Auto-mask dependencies are missing "
-                f"({quoted}). Install requirements with "
-                "`python -m pip install -r requirements.txt`."
-            )
-        try:
-            import torch
-            from torchvision.transforms import v2
-            from transformers import AutoModelForImageSegmentation
-        except ImportError as error:
-            raise RuntimeError(
-                "Auto-mask dependencies are missing. Install torch, torchvision, and transformers."
-            ) from error
-        try:
-            model = AutoModelForImageSegmentation.from_pretrained(
-                self.model_id,
-                trust_remote_code=True,
-            )
-        except ModuleNotFoundError as error:
-            missing_module = (error.name or "").split(".")[0]
-            if missing_module in BIREFNET_RUNTIME_DEPENDENCIES:
-                raise RuntimeError(
-                    "Auto-mask dependency import failed "
-                    f"({missing_module}). Install requirements with "
-                    "`python -m pip install -r requirements.txt`."
-                ) from error
-            raise
-        model.eval()
-        model.to(self.device)
-        if self.device == "cuda":
-            model.half()
-        self._torch = torch
-        self._transforms = v2.Compose(
-            [
-                v2.ToImage(),
-                v2.ToDtype(torch.float32, scale=True),
-                v2.Normalize(
-                    mean=(0.485, 0.456, 0.406),
-                    std=(0.229, 0.224, 0.225),
-                ),
-            ]
-        )
-        self._model = model
+        self._lock = threading.Lock()
+        self._cancel_event: threading.Event | None = None
+        self._prompt_id: str | None = None
 
     def generate(self, source: Path, *, max_dimension: int | None = None) -> tuple[bytes, str]:
-        self._load()
         with Image.open(source) as loaded:
-            image = loaded.convert("RGB")
+            image = ImageOps.exif_transpose(loaded).convert("RGB")
         requested_dimension = self.input_size if max_dimension is None else int(max_dimension)
         resolved_max_dimension = max(64, min(MAX_AUTO_MASK_DIMENSION, requested_dimension))
         scaled_image = _inference_image(image, resolved_max_dimension)
-        tensor = self._transforms(scaled_image).unsqueeze(0).to(self.device)
-        if self.device == "cuda":
-            tensor = tensor.half()
-        with self._torch.inference_mode():
-            prediction = self._model(tensor)[-1].sigmoid().float().cpu()[0, 0]
-        probability = Image.fromarray(
-            prediction.mul(255).clamp(0, 255).to(self._torch.uint8).numpy(),
-            mode="L",
+
+        upload_ref = self._client.upload_image(_png_bytes(scaled_image))
+        cancel_event = self._begin()
+        try:
+            workflow = mask_workflow(upload_ref, background_model=self.model)
+            try:
+                prompt_id = self._client.submit(workflow)
+                self._set_prompt(prompt_id)
+                outputs = self._client.wait_for_images(prompt_id, cancel_event=cancel_event)
+            except ComfyUiCancelled:
+                raise
+            except ComfyUiError as error:
+                raise _actionable_error(error) from error
+            if len(outputs) != 1:
+                raise ComfyUiError(
+                    f"ComfyUI returned {len(outputs)} mask images; expected exactly one"
+                )
+            data = self._client.download_image(outputs[0])
+        finally:
+            self._end()
+
+        try:
+            with Image.open(BytesIO(data)) as loaded_mask:
+                foreground = loaded_mask.convert("L")
+        except OSError as error:
+            raise ComfyUiError("ComfyUI returned an unreadable mask image") from error
+        return (
+            foreground_mask_rgba_png(
+                foreground,
+                image.size,
+                threshold=self.threshold,
+            ),
+            COMFYUI_DEVICE,
         )
-        background = _background_mask(
-            probability,
-            image.size,
-            threshold=self.threshold,
-        )
-        rgba = Image.new("RGBA", background.size, (255, 255, 255, 0))
-        rgba.putalpha(background)
-        output = BytesIO()
-        rgba.save(output, format="PNG")
-        return output.getvalue(), self.device
+
+    def cancel(self) -> None:
+        with self._lock:
+            event = self._cancel_event
+            prompt_id = self._prompt_id
+        if event is not None:
+            event.set()
+        if prompt_id is not None:
+            self._client.cancel(prompt_id)
 
     def close(self) -> None:
-        if self._model is not None:
-            self._model.to("cpu")
-            self._model = None
-        if self._torch is not None and self._torch.cuda.is_available():
-            self._torch.cuda.empty_cache()
-        self._torch = None
-        self._transforms = None
+        self.cancel()
+
+    def _begin(self) -> threading.Event:
+        event = threading.Event()
+        with self._lock:
+            self._cancel_event = event
+            self._prompt_id = None
+        return event
+
+    def _set_prompt(self, prompt_id: str) -> None:
+        with self._lock:
+            self._prompt_id = prompt_id
+            cancelled = self._cancel_event is not None and self._cancel_event.is_set()
+        if cancelled:
+            self._client.cancel(prompt_id)
+
+    def _end(self) -> None:
+        with self._lock:
+            self._cancel_event = None
+            self._prompt_id = None
+
+
+def _actionable_error(error: ComfyUiError) -> ComfyUiError:
+    return ComfyUiError(
+        f"{error}. Check that ComfyUI is running and its models are installed "
+        "(run `python scripts/install_comfyui_models.py`)."
+    )
 
 
 @dataclass
@@ -226,7 +207,7 @@ class AutoMaskService:
     ) -> None:
         self._root = root
         self._masks = masks
-        self._generator = generator or BiRefNetAutoMaskGenerator()
+        self._generator = generator or ComfyUiAutoMaskGenerator()
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._queue: deque[str] = deque()
@@ -251,6 +232,7 @@ class AutoMaskService:
             thread = self._thread
             self._thread = None
         if thread is not None:
+            self._generator.cancel()
             thread.join(timeout=5)
         self._generator.close()
 
@@ -288,6 +270,7 @@ class AutoMaskService:
 
     def cancel(self, relative: Path) -> dict[str, object]:
         path = relative.as_posix()
+        cancel_active = False
         with self._condition:
             state = self._jobs.get(path)
             if state is None:
@@ -301,7 +284,11 @@ class AutoMaskService:
             elif state.status == "running":
                 state.cancel_requested = True
                 state.updated_at = _timestamp()
-            return self._snapshot(relative, state)
+                cancel_active = True
+            snapshot = self._snapshot(relative, state)
+        if cancel_active:
+            self._generator.cancel()
+        return snapshot
 
     def _run(self) -> None:
         while True:
@@ -359,10 +346,10 @@ class AutoMaskService:
                 if state is None or state.request_id != request_id:
                     return
                 now = _timestamp()
-                state.status = "failed"
+                state.status = "cancelled" if state.cancel_requested else "failed"
                 state.updated_at = now
                 state.completed_at = now
-                state.error = str(error)
+                state.error = None if state.cancel_requested else str(error)
 
     def _snapshot(self, relative: Path, state: _JobState | None) -> dict[str, object]:
         mask_info = self._masks.info(relative)

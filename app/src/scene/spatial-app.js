@@ -14,6 +14,7 @@ import { disposeObject } from "./canvas-ui.js";
 import { CommentaryController } from "./commentary-controller.js";
 import { SnapshotController } from "./snapshot-controller.js";
 import { MaskWorkflow } from "./mask-workflow.js";
+import { SplatWorkflow } from "./splat-workflow.js";
 import { PanelCoordinator } from "./panel-coordinator.js";
 
 export class SpatialApp {
@@ -60,6 +61,9 @@ export class SpatialApp {
     this.renderer.xr.setReferenceSpaceType("local-floor");
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
 
+    this.sparkRenderer = null;
+    this.sparkRendererPromise = null;
+
     this.previewEnvironment = createPreviewEnvironment();
     this.scene.add(this.previewEnvironment);
 
@@ -100,6 +104,22 @@ export class SpatialApp {
       getMediaGeneration: (panelId) => this.panelCoordinator.getMediaGeneration(panelId),
       onError: this.onError,
     });
+    this.splatWorkflow = new SplatWorkflow({
+      api: this.api,
+      getSettings: this.getSettings,
+      getPanels: () => this.panelState.panels,
+      getPanel: (panelId) => this.panelCoordinator.getPanel(panelId),
+      getPanelView: (panelId) => this.panelViews.get(panelId),
+      setSplatEnabled: (panelId, enabled) => this.store.setSplatEnabled(panelId, enabled),
+      disableDepth: (panel) => this.maskWorkflow.disableAdm(panel),
+      refreshMask: (path) => this.maskWorkflow.refreshMaskForPath(path),
+      ensureSparkRenderer: () => this.ensureSparkRenderer(),
+      isCurrentMediaRequest: (panelId, path, generation) => (
+        this.panelCoordinator.isCurrentMediaRequest(panelId, path, generation)
+      ),
+      getMediaGeneration: (panelId) => this.panelCoordinator.getMediaGeneration(panelId),
+      onError: this.onError,
+    });
     this.panelCoordinator = new PanelCoordinator({
       api: this.api,
       settings: this.getSettings,
@@ -108,6 +128,7 @@ export class SpatialApp {
       scene: this.scene,
       camera: this.camera,
       maskWorkflow: this.maskWorkflow,
+      splatWorkflow: this.splatWorkflow,
       getEnvironmentMode: () => this.environmentMode,
       setEnvironmentMode: (mode, options) => this.setEnvironmentMode(mode, options),
       isZenMode: () => this.zenMode,
@@ -202,6 +223,7 @@ export class SpatialApp {
     this.commentary.stop();
     if (!this.running) return;
     this.maskWorkflow.stop();
+    this.splatWorkflow.stop();
     this.running = false;
     this.renderer.setAnimationLoop(null);
     const session = this.renderer.xr.getSession();
@@ -216,6 +238,7 @@ export class SpatialApp {
     this.commentary.dispose();
     this.snapshotController?.dispose();
     this.maskWorkflow.dispose();
+    this.splatWorkflow.dispose();
     window.removeEventListener("resize", this.onResize);
     this.interactions?.dispose();
     this.controls?.dispose();
@@ -223,7 +246,27 @@ export class SpatialApp {
     this.toolbar?.dispose();
     this.environmentEffects?.dispose();
     disposeObject(this.previewEnvironment);
+    this.sparkRenderer?.dispose();
     this.renderer?.dispose();
+  }
+
+  async ensureSparkRenderer() {
+    if (this.sparkRenderer) return this.sparkRenderer;
+    if (!this.sparkRendererPromise) {
+      this.sparkRendererPromise = import("@sparkjsdev/spark")
+        .then(({ SparkRenderer }) => {
+          if (!this.sparkRenderer) {
+            this.sparkRenderer = new SparkRenderer({ renderer: this.renderer });
+            this.scene.add(this.sparkRenderer);
+          }
+          return this.sparkRenderer;
+        })
+        .catch((error) => {
+          this.sparkRendererPromise = null;
+          throw error;
+        });
+    }
+    return this.sparkRendererPromise;
   }
 
   setEnvironmentMode(mode, { persist = true } = {}) {
@@ -350,6 +393,8 @@ export class SpatialApp {
       this.store.focus(action.slice("focus-panel:".length));
     } else if (action === "capture-snapshot") {
       this.snapshotController?.capture();
+    } else if (action === "shuffle-media") {
+      this.panelCoordinator.shufflePanels().catch((error) => this.onError?.(error));
     } else if (action.startsWith("select-snapshot:")) {
       this.snapshotController?.selectSlot(Number(action.slice("select-snapshot:".length)));
     } else if (action.startsWith("clear-snapshot:")) {

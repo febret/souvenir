@@ -10,11 +10,14 @@ from typing import Literal, Protocol
 
 from PIL import Image, ImageOps
 
+from .comfyui import ComfyUiCancelled, ComfyUiClient, ComfyUiError, depth_workflow
+from .config import comfyui_settings
 from .depth_maps import DepthMapStore
 
 AutoDepthStatus = Literal["idle", "queued", "running", "completed", "failed", "cancelled"]
 DEFAULT_AUTO_DEPTH_DIMENSION = 512
 MAX_AUTO_DEPTH_DIMENSION = 2048
+COMFYUI_DEVICE = "comfyui"
 
 
 def _timestamp() -> str:
@@ -43,87 +46,112 @@ def _prepare_depth_input(
     return image.resize(target_size, Image.Resampling.LANCZOS)
 
 
-def _resolve_device(requested: str) -> str:
-    if requested != "auto":
-        return requested
-    try:
-        import torch
-    except ImportError:
-        return "cpu"
-    return "cuda" if torch.cuda.is_available() else "cpu"
+def _png_bytes(image: Image.Image) -> bytes:
+    output = BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
 
 
 class AutoDepthGenerator(Protocol):
     def generate(self, source: Path, *, max_dimension: int = DEFAULT_AUTO_DEPTH_DIMENSION) -> tuple[bytes, str]: ...
 
+    def cancel(self) -> None: ...
+
     def close(self) -> None: ...
 
 
-class DepthAnythingAutoDepthGenerator:
+class ComfyUiAutoDepthGenerator:
+    """Generate a Depth Anything 3 depth field on the configured ComfyUI server."""
+
     def __init__(
         self,
         *,
-        model_id: str = "depth-anything/Depth-Anything-V2-Small-hf",
-        device: Literal["auto", "cuda", "cpu"] = "auto",
+        client: ComfyUiClient | None = None,
+        model: str | None = None,
     ) -> None:
-        self.model_id = model_id
-        self.device = _resolve_device(device)
-        self._torch = None
-        self._processor = None
-        self._model = None
-
-    def _load(self) -> None:
-        if self._model is not None:
-            return
-        try:
-            import torch
-            from transformers import AutoImageProcessor, AutoModelForDepthEstimation
-        except ImportError as error:
-            raise RuntimeError(
-                "Auto-depth dependencies are missing. Install torch and transformers."
-            ) from error
-        self._torch = torch
-        self._processor = AutoImageProcessor.from_pretrained(self.model_id)
-        self._model = AutoModelForDepthEstimation.from_pretrained(self.model_id)
-        self._model.eval()
-        self._model.to(self.device)
-        if self.device == "cuda":
-            self._model.half()
+        settings = comfyui_settings()
+        self._client = client or ComfyUiClient(settings.base_url, timeout=settings.timeout)
+        self.model = model or settings.depth_model
+        self._lock = threading.Lock()
+        self._cancel_event: threading.Event | None = None
+        self._prompt_id: str | None = None
 
     def generate(self, source: Path, *, max_dimension: int = DEFAULT_AUTO_DEPTH_DIMENSION) -> tuple[bytes, str]:
-        self._load()
         with Image.open(source) as loaded:
-            image = _prepare_depth_input(ImageOps.exif_transpose(loaded).convert("RGB"), max_dimension=max_dimension)
-        inputs = self._processor(images=image, return_tensors="pt", do_resize=False)
-        pixel_values = inputs["pixel_values"].to(self.device)
-        if self.device == "cuda":
-            pixel_values = pixel_values.half()
-        with self._torch.inference_mode():
-            outputs = self._model(pixel_values)
-            depth = outputs.predicted_depth
-            depth = self._torch.nn.functional.interpolate(
-                depth.unsqueeze(1),
-                size=image.size[::-1],
-                mode="bilinear",
-                align_corners=False,
-            ).squeeze(1)
-        min_value = depth.amin(dim=(1, 2), keepdim=True)
-        max_value = depth.amax(dim=(1, 2), keepdim=True)
-        normalized = (depth - min_value) / (max_value - min_value + 1e-8)
-        frame = normalized[0].mul(255).clamp(0, 255).to(self._torch.uint8).cpu().numpy()
-        depth_image = Image.fromarray(frame, mode="L")
-        output = BytesIO()
-        depth_image.save(output, format="PNG")
-        return output.getvalue(), self.device
+            image = _prepare_depth_input(
+                ImageOps.exif_transpose(loaded).convert("RGB"),
+                max_dimension=max_dimension,
+            )
+        upload_ref = self._client.upload_image(_png_bytes(image))
+        cancel_event = self._begin()
+        try:
+            workflow = depth_workflow(
+                upload_ref,
+                depth_model=self.model,
+                max_dimension=max_dimension,
+            )
+            try:
+                prompt_id = self._client.submit(workflow)
+                self._set_prompt(prompt_id)
+                outputs = self._client.wait_for_images(prompt_id, cancel_event=cancel_event)
+            except ComfyUiCancelled:
+                raise
+            except ComfyUiError as error:
+                raise _actionable_error(error) from error
+            if len(outputs) != 1:
+                raise ComfyUiError(
+                    f"ComfyUI returned {len(outputs)} depth images; expected exactly one"
+                )
+            data = self._client.download_image(outputs[0])
+        finally:
+            self._end()
+
+        try:
+            with Image.open(BytesIO(data)) as loaded_depth:
+                depth_image = loaded_depth.convert("L")
+        except OSError as error:
+            raise ComfyUiError("ComfyUI returned an unreadable depth image") from error
+        if depth_image.size != image.size:
+            depth_image = depth_image.resize(image.size, Image.Resampling.LANCZOS)
+        return _png_bytes(depth_image), COMFYUI_DEVICE
+
+    def cancel(self) -> None:
+        with self._lock:
+            event = self._cancel_event
+            prompt_id = self._prompt_id
+        if event is not None:
+            event.set()
+        if prompt_id is not None:
+            self._client.cancel(prompt_id)
 
     def close(self) -> None:
-        if self._model is not None:
-            self._model.to("cpu")
-            self._model = None
-        if self._torch is not None and self._torch.cuda.is_available():
-            self._torch.cuda.empty_cache()
-        self._torch = None
-        self._processor = None
+        self.cancel()
+
+    def _begin(self) -> threading.Event:
+        event = threading.Event()
+        with self._lock:
+            self._cancel_event = event
+            self._prompt_id = None
+        return event
+
+    def _set_prompt(self, prompt_id: str) -> None:
+        with self._lock:
+            self._prompt_id = prompt_id
+            cancelled = self._cancel_event is not None and self._cancel_event.is_set()
+        if cancelled:
+            self._client.cancel(prompt_id)
+
+    def _end(self) -> None:
+        with self._lock:
+            self._cancel_event = None
+            self._prompt_id = None
+
+
+def _actionable_error(error: ComfyUiError) -> ComfyUiError:
+    return ComfyUiError(
+        f"{error}. Check that ComfyUI is running and its models are installed "
+        "(run `python scripts/install_comfyui_models.py`)."
+    )
 
 
 @dataclass
@@ -150,7 +178,7 @@ class AutoDepthService:
     ) -> None:
         self._root = root
         self._depth_maps = depth_maps
-        self._generator = generator or DepthAnythingAutoDepthGenerator()
+        self._generator = generator or ComfyUiAutoDepthGenerator()
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._queue: deque[str] = deque()
@@ -175,6 +203,7 @@ class AutoDepthService:
             thread = self._thread
             self._thread = None
         if thread is not None:
+            self._generator.cancel()
             thread.join(timeout=5)
         self._generator.close()
 
@@ -212,6 +241,7 @@ class AutoDepthService:
 
     def cancel(self, relative: Path) -> dict[str, object]:
         path = relative.as_posix()
+        cancel_active = False
         with self._condition:
             state = self._jobs.get(path)
             if state is None:
@@ -225,7 +255,11 @@ class AutoDepthService:
             elif state.status == "running":
                 state.cancel_requested = True
                 state.updated_at = _timestamp()
-            return self._snapshot(relative, state)
+                cancel_active = True
+            snapshot = self._snapshot(relative, state)
+        if cancel_active:
+            self._generator.cancel()
+        return snapshot
 
     def _run(self) -> None:
         while True:
@@ -286,10 +320,10 @@ class AutoDepthService:
                 if state is None or state.request_id != request_id:
                     return
                 now = _timestamp()
-                state.status = "failed"
+                state.status = "cancelled" if state.cancel_requested else "failed"
                 state.updated_at = now
                 state.completed_at = now
-                state.error = str(error)
+                state.error = None if state.cancel_requested else str(error)
 
     def _snapshot(self, relative: Path, state: _JobState | None) -> dict[str, object]:
         depth_info = self._depth_maps.info(relative)

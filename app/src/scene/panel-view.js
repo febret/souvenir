@@ -2,6 +2,7 @@ import * as THREE from "three";
 
 import { mediaDisplayLayout } from "../core/media-display.js";
 import { scaleLimitsForDimensions } from "../core/gestures.js";
+import { fitSplatToPanel } from "../core/splat.js";
 import {
   disposeObject,
   markInteractive,
@@ -25,6 +26,7 @@ import { SpatialSlider } from "./spatial-slider.js";
 import { PanelOptionsView } from "./panel-options-view.js";
 import { PanelOptionsWindow } from "./panel-options-window.js";
 import { createDisplacedPlaneGeometry } from "./depth-surface.js";
+import { SplatMedia } from "./splat-media.js";
 import { ADM_SLIDER_ROW_STEP } from "./panel-options/constants.js";
 import { OPTIONS_TOP_EDGE } from "./panel-options/layout.js";
 import { OPTIONS_WINDOW_MARGIN } from "../core/options-window.js";
@@ -409,6 +411,19 @@ export class PanelView extends THREE.Group {
     this.add(this.surface);
     this.surfaceFlatGeometry = this.surface.geometry;
 
+    this.splatMedia = new SplatMedia();
+    this.splatRoot = new THREE.Group();
+    this.splatRoot.name = "panel-splat";
+    this.splatRoot.visible = false;
+    this.add(this.splatRoot);
+    this.splatMesh = null;
+    this.splatBounds = null;
+    this.splatVersion = 0;
+    this.splatEnabled = false;
+    this.splatBusy = false;
+    this.splatPromptVisible = false;
+    this.maximumSplatDepth = 0;
+
     this.maskOverlay = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
       new THREE.MeshBasicMaterial({
@@ -471,6 +486,7 @@ export class PanelView extends THREE.Group {
     this.uiRoot.add(this.editorControls);
     this.#createEditorControls();
     this.#createAdmPrompt();
+    this.#createSplatPrompt();
     this.uiBillboards = [
       this.numberBadge,
       this.controls,
@@ -478,11 +494,12 @@ export class PanelView extends THREE.Group {
       this.optionsPanel,
       this.editorControls,
       this.admPrompt,
+      this.splatPrompt,
     ];
     this.overlayScene = null;
     this.optionsWindow = null;
     this.overlayAnchors = new Map();
-    this.overlayGroups = [this.controls, this.slideshowTags, this.editorControls, this.admPrompt];
+    this.overlayGroups = [this.controls, this.slideshowTags, this.editorControls, this.admPrompt, this.splatPrompt];
     this.applyState(panel);
   }
 
@@ -933,9 +950,60 @@ export class PanelView extends THREE.Group {
     this.uiRoot.add(this.admPrompt);
   }
 
+  #createSplatPrompt() {
+    this.splatPrompt = new THREE.Group();
+    this.splatPrompt.visible = false;
+    this.splatPrompt.position.set(0, 0, PANEL_ADM_PROMPT_BASE_Z);
+    const background = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.76, 0.3),
+      new THREE.MeshBasicMaterial({
+        color: 0x111918,
+        transparent: true,
+        opacity: 0.96,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    );
+    this.splatPrompt.add(background);
+    const label = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.68, 0.12),
+      new THREE.MeshBasicMaterial({
+        map: makeLabelTexture("Generate a 3D splat from this image? The subject is masked automatically.", {
+          width: 1500,
+          height: 220,
+        }),
+        transparent: true,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    );
+    label.position.set(0, 0.065, 0.002);
+    this.splatPrompt.add(label);
+    const yes = makeButton("Generate", "splat-generate-confirm", {
+      width: 0.22,
+      height: 0.06,
+      textureWidth: 720,
+    });
+    yes.position.set(-0.13, -0.075, 0.003);
+    yes.userData.panelId = this.panel.id;
+    yes.userData.gestureTarget = false;
+    this.splatPrompt.add(yes);
+    const no = makeButton("Not now", "splat-generate-cancel", {
+      width: 0.22,
+      height: 0.06,
+      textureWidth: 720,
+    });
+    no.position.set(0.13, -0.075, 0.003);
+    no.userData.panelId = this.panel.id;
+    no.userData.gestureTarget = false;
+    this.splatPrompt.add(no);
+    this.uiRoot.add(this.splatPrompt);
+  }
+
   applyState(panel) {
     this.panel = panel;
     this.admEnabled = Boolean(panel.admEnabled);
+    this.splatEnabled = Boolean(panel.splatEnabled);
     this.saveMode = typeof panel.saveMode === "string" ? panel.saveMode : "scale";
     this.depthIntensity = Math.max(0, Math.min(3, Number(panel.depthIntensity) || 0.35));
     const minimized = Boolean(panel.minimized);
@@ -1005,6 +1073,7 @@ export class PanelView extends THREE.Group {
       this.mediaSize?.width ?? 0,
       this.mediaSize?.height ?? 0,
       texture.uuid,
+      this.splatVersion,
     ].join(":");
     if (signature === this.contentLayoutSignature) return;
     this.contentLayoutSignature = signature;
@@ -1021,10 +1090,12 @@ export class PanelView extends THREE.Group {
         1,
       );
       this.maskRegenerationGlow.position.set(0, 0, 0.01);
+      this.splatRoot.position.set(0, 0, 0);
       texture.repeat.set(1, 1);
       texture.offset.set(0, 0);
       this.contentUv = { repeat: { x: 1, y: 1 }, offset: { x: 0, y: 0 } };
       this.#syncMaskTransforms();
+      this.#applySplatTransform(panelWidth, panelHeight);
       this.#applyDepthEffects();
       return;
     }
@@ -1052,8 +1123,35 @@ export class PanelView extends THREE.Group {
       offset: { ...layout.uv.offset },
     };
     this.#syncMaskTransforms();
+    this.#applySplatTransform(panelWidth, panelHeight);
     this.#applyDepthEffects();
     if (this.brushCursorUv) this.#showBrushCursor(this.brushCursorUv);
+  }
+
+  #applySplatTransform(panelWidth, panelHeight) {
+    if (!this.splatMesh || !this.splatBounds || !this.splatEnabled) {
+      this.splatRoot.visible = false;
+      this.maximumSplatDepth = 0;
+      this.#applyUiDepthOffset();
+      return;
+    }
+    const fit = fitSplatToPanel(this.splatBounds, panelWidth, panelHeight);
+    this.splatRoot.position.set(fit.position.x, fit.position.y, fit.position.z);
+    this.splatRoot.scale.setScalar(fit.scale);
+    this.splatRoot.visible = true;
+    this.maximumSplatDepth = fit.maximumDepth;
+    this.#applyUiDepthOffset();
+  }
+
+  #applySurfaceVisibility() {
+    const material = this.surface?.material;
+    if (!material) return;
+    const splatActive = Boolean(this.splatMesh && this.splatEnabled);
+    material.opacity = splatActive ? 0 : 1;
+    material.transparent = splatActive || Boolean(this.alphaMapTexture);
+    material.colorWrite = !splatActive;
+    material.depthWrite = splatActive ? false : !this.alphaMapTexture;
+    material.needsUpdate = true;
   }
 
   setFocused(focused) {
@@ -1080,6 +1178,8 @@ export class PanelView extends THREE.Group {
   async showMedia(item, url, options = {}) {
     this.#clearPendingImageTap();
     this.hideAdmPrompt();
+    this.hideSplatPrompt();
+    this.clearSplat();
     this.mediaType = null;
     this.mediaSize = null;
     this.mediaLoaded = false;
@@ -1105,6 +1205,7 @@ export class PanelView extends THREE.Group {
       this.#applyContentTransform(width, height);
       this.#applyDepthGeometry();
       this.#applyDepthEffects();
+      this.#applySurfaceVisibility();
       if (result.media) {
         result.media.addEventListener("ended", () => {
           this.callbacks.onVideoEnded?.(this.panel.id);
@@ -1229,6 +1330,7 @@ export class PanelView extends THREE.Group {
         material.alphaTest = enabled ? 0.01 : 0;
         material.depthWrite = !enabled;
         material.needsUpdate = true;
+        this.#applySurfaceVisibility();
         this.#applyDepthEffects();
         this.#updateFrameVisibility();
         this.#updateControlStates();
@@ -1298,7 +1400,7 @@ export class PanelView extends THREE.Group {
     for (const control of this.controls.children) {
       if (!control.material?.color) continue;
       const action = control.userData.action;
-      const inactive = this.admPromptVisible;
+      const inactive = this.admPromptVisible || this.splatPromptVisible || this.splatBusy;
       const tagInactive = false;
       const active =
         (action === "toggle-lock" && this.panel.locked) ||
@@ -1314,7 +1416,9 @@ export class PanelView extends THREE.Group {
           mediaType: this.mediaType,
           maskEnabled: this.panel.maskEnabled,
           admEnabled: this.admEnabled,
+          splatEnabled: this.splatEnabled,
           admPromptVisible: this.admPromptVisible,
+          splatPromptVisible: this.splatPromptVisible,
           softDepthEnabled: this.softDepthEnabled,
           fadeDepthEnabled: this.fadeDepthEnabled,
           focusBlurEnabled: this.focusBlurEnabled,
@@ -1328,16 +1432,20 @@ export class PanelView extends THREE.Group {
           slideshowRepeat: this.panel.slideshowRepeat ?? "all",
           depthAvailable: Boolean(this.depthMapCanvas),
           lightingActive: this.admEnabled
+            && !this.splatEnabled
             && this.mediaType === "image"
             && this.mediaLoaded
-            && !this.admPromptVisible,
+            && !this.admPromptVisible
+            && !this.splatPromptVisible,
         };
         this.optionsPanel.updateControlStates(optionsState);
         const sliderInteractive = this.admEnabled
+          && !this.splatEnabled
           && this.mediaType === "image"
           && this.mediaLoaded
           && !this.admBusy
-          && !this.admPromptVisible;
+          && !this.admPromptVisible
+          && !this.splatPromptVisible;
         if (this.optionsWindow) {
           this.optionsWindow.updateControlStates({
             ...optionsState,
@@ -1410,6 +1518,61 @@ export class PanelView extends THREE.Group {
     this.#updateControlStates();
   }
 
+  async loadSplat(url) {
+    const generation = this.splatMedia.loadGeneration;
+    const result = await this.splatMedia.load(url);
+    if (!result || generation + 1 !== this.splatMedia.loadGeneration) return null;
+    this.splatRoot.clear();
+    this.splatMesh = result.mesh;
+    this.splatBounds = result.bounds;
+    this.splatRoot.add(result.mesh);
+    this.splatRoot.visible = true;
+    this.splatVersion += 1;
+    const { width, height } = this.#panelSize();
+    this.#applyContentTransform(width, height);
+    this.#applySurfaceVisibility();
+    this.#applyUiDepthOffset();
+    this.#updateControlStates();
+    return result;
+  }
+
+  clearSplat() {
+    this.splatMedia.dispose();
+    this.splatRoot.clear();
+    this.splatRoot.visible = false;
+    this.splatMesh = null;
+    this.splatBounds = null;
+    this.maximumSplatDepth = 0;
+    this.splatVersion += 1;
+    this.#applySurfaceVisibility();
+    const { width, height } = this.#panelSize();
+    this.#applyContentTransform(width, height);
+    this.#applyUiDepthOffset();
+    this.#updateControlStates();
+  }
+
+  setSplatState({ enabled = this.splatEnabled, busy = this.splatBusy } = {}) {
+    this.splatEnabled = Boolean(enabled);
+    this.splatBusy = Boolean(busy);
+    if (!this.splatEnabled) this.clearSplat();
+    this.maskRegenerationGlow.visible = this.splatBusy || this.autoMaskBusy;
+    this.maskRegenerationGlow.material.opacity = this.splatBusy || this.autoMaskBusy ? 0.35 : 0;
+    this.maskRegenerationGlow.material.needsUpdate = true;
+    this.#updateControlStates();
+  }
+
+  showSplatPrompt() {
+    this.splatPromptVisible = true;
+    this.splatPrompt.visible = true;
+    this.#updateControlStates();
+  }
+
+  hideSplatPrompt() {
+    this.splatPromptVisible = false;
+    this.splatPrompt.visible = false;
+    this.#updateControlStates();
+  }
+
   showAdmPrompt() {
     this.admPromptVisible = true;
     this.admPrompt.visible = true;
@@ -1424,13 +1587,14 @@ export class PanelView extends THREE.Group {
 
   #applyDepthGeometry() {
     if (!this.surface) return;
-    const shouldDisplace = this.admEnabled && this.mediaType === "image" && this.depthMapCanvas;
+    const shouldDisplace = this.admEnabled && !this.splatMesh && this.mediaType === "image" && this.depthMapCanvas;
     const nextState = {
       canvas: this.depthMapCanvas,
       enabled: Boolean(shouldDisplace),
       intensity: this.depthIntensity,
       mediaType: this.mediaType,
       softDepthBlur: this.softDepthEnabled ? this.softDepthBlur : 0,
+      splat: Boolean(this.splatMesh),
     };
     const previous = this.depthGeometryState;
     if (previous
@@ -1438,7 +1602,8 @@ export class PanelView extends THREE.Group {
       && previous.enabled === nextState.enabled
       && previous.intensity === nextState.intensity
       && previous.mediaType === nextState.mediaType
-      && previous.softDepthBlur === nextState.softDepthBlur) {
+      && previous.softDepthBlur === nextState.softDepthBlur
+      && previous.splat === nextState.splat) {
       return;
     }
     this.depthGeometryState = nextState;
@@ -1519,7 +1684,11 @@ export class PanelView extends THREE.Group {
   }
 
   #uiDepthOffset() {
-    const maximumSurfaceDepth = Math.max(0, Number(this.maximumSurfaceDepth) || 0);
+    const maximumSurfaceDepth = Math.max(
+      0,
+      Number(this.maximumSurfaceDepth) || 0,
+      Number(this.maximumSplatDepth) || 0,
+    );
     return Math.max(0, maximumSurfaceDepth + PANEL_UI_DEPTH_CLEARANCE_Z - PANEL_UI_FRONT_BASE_Z);
   }
 
@@ -1541,6 +1710,7 @@ export class PanelView extends THREE.Group {
     this.#setOverlayGroupZ(this.editorControls, PANEL_EDITOR_CONTROLS_BASE_Z + offset);
     this.#setOverlayGroupZ(this.optionsPanel, PANEL_OPTIONS_BASE_Z + offset);
     this.#setOverlayGroupZ(this.admPrompt, PANEL_ADM_PROMPT_BASE_Z + offset);
+    this.#setOverlayGroupZ(this.splatPrompt, PANEL_ADM_PROMPT_BASE_Z + offset);
     if (this.brushCursor) this.brushCursor.position.z = PANEL_BRUSH_CURSOR_BASE_Z + offset;
   }
 
@@ -1883,6 +2053,8 @@ export class PanelView extends THREE.Group {
     this.optionsWindow = null;
     this.#clearPendingImageTap();
     if (this.editorFrame != null) cancelAnimationFrame(this.editorFrame);
+    this.splatMedia.dispose();
+    this.splatRoot.clear();
     this.#clearMaskTextures();
     this.depthMapTexture?.dispose();
     this.depthMapTexture = null;
@@ -1900,6 +2072,11 @@ export class PanelView extends THREE.Group {
     this.#syncOptionsWindowPosition();
     if (this.overlayScene) this.#syncOverlayGroups(camera);
     this.#applyDepthEffects();
+    if (this.splatBusy) {
+      const wave = 0.5 + 0.5 * Math.sin((Number(time) || 0) * 0.008);
+      this.maskRegenerationGlow.material.opacity = 0.1 + wave * 0.26;
+      this.maskRegenerationGlow.material.needsUpdate = true;
+    }
     if (!this.editorActive || !this.autoMaskBusy) return;
     const wave = 0.5 + 0.5 * Math.sin((Number(time) || 0) * 0.008);
     this.maskRegenerationGlow.material.opacity = 0.1 + wave * 0.26;

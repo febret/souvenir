@@ -42,6 +42,7 @@ export class PanelStore {
     return this.#store.setMaskEnabled(id, maskEnabled);
   }
   setAdmEnabled(id, enabled) { return this.#store.setAdmEnabled(id, enabled); }
+  setSplatEnabled(id, enabled) { return this.#store.setSplatEnabled(id, enabled); }
   setDepthIntensity(id, value) { return this.#store.setDepthIntensity(id, value); }
   setTransform(id, transform) { return this.#store.setTransform(id, transform); }
   setPose(id, pose) { return this.#store.setPose(id, pose); }

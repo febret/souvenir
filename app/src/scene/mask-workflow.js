@@ -435,6 +435,23 @@ export class MaskWorkflow {
     view.showAdmPrompt();
   }
 
+  async disableAdm(panel) {
+    if (!panel?.admEnabled) return;
+    const path = panel.media.selectedId;
+    if (!path) return;
+    await this.saveMediaAdm(path, { enabled: false, depthIntensity: panel.depthIntensity });
+  }
+
+  async refreshMaskForPath(path) {
+    const version = (this.maskVersions.get(path) ?? 0) + 1;
+    this.maskVersions.set(path, version);
+    for (const panel of this.getPanels()) {
+      if (panel.media.selectedId !== path) continue;
+      const generation = this.getMediaGeneration(panel.id);
+      await this.loadMaskForPanel(panel.id, { path }, generation);
+    }
+  }
+
   async confirmAdmGeneration(panel) {
     const path = panel.media.selectedId;
     const view = this.getPanelView(panel.id);
@@ -613,6 +630,10 @@ export class MaskWorkflow {
     const dimensions = view?.getMediaDimensions();
     if (!view || !dimensions) {
       this.onError?.(new Error("Load an image or video before editing its erase mask."));
+      return;
+    }
+    if (panel.splatEnabled) {
+      this.onError?.(new Error("Turn off Splat mode before editing the erase mask."));
       return;
     }
     if (this.editor) this.cancelEditor();

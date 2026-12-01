@@ -79,6 +79,22 @@ export class MediaApi {
     return readJson(await fetch(url));
   }
 
+  async mediaItem(path) {
+    const url = new URL(`${this.baseUrl}/api/media/item`, window.location.origin);
+    url.searchParams.set("path", path ?? "");
+    return readJson(await fetch(url, noStore()));
+  }
+
+  async randomMediaByTag(tagId, { includedDirectories = [], exclude = "" } = {}) {
+    const url = new URL(`${this.baseUrl}/api/media/random`, window.location.origin);
+    url.searchParams.set("tag_id", String(tagId ?? ""));
+    for (const directory of includedDirectories) {
+      url.searchParams.append("included_dirs", directory);
+    }
+    if (exclude) url.searchParams.set("exclude", exclude);
+    return readJson(await fetch(url, noStore()));
+  }
+
   async uploadImages(files, options = {}) {
     return this.uploadMedia(files, options);
   }
@@ -424,6 +440,38 @@ export class MediaApi {
 
   async cancelAutoDepth(path) {
     const url = maskUrl(this.baseUrl, "/api/depth/auto", path);
+    return readJson(await fetch(url, noStore({ method: "DELETE" })));
+  }
+
+  splatUrl(path, version = null) {
+    const url = maskUrl(this.baseUrl, "/api/splat", path);
+    if (version) url.searchParams.set("v", String(version));
+    return url.toString();
+  }
+
+  async splatInfo(path) {
+    const url = maskUrl(this.baseUrl, "/api/splat-info", path);
+    return readJson(await fetch(url, noStore()));
+  }
+
+  async deleteSplat(path) {
+    const url = maskUrl(this.baseUrl, "/api/splat", path);
+    return readJson(await fetch(url, noStore({ method: "DELETE" })));
+  }
+
+  async requestAutoSplat(path, maxResolution = 1024) {
+    const url = maskUrl(this.baseUrl, "/api/splat/auto", path);
+    url.searchParams.set("max_resolution", String(maxResolution));
+    return readJson(await fetch(url, noStore({ method: "POST" })));
+  }
+
+  async autoSplatStatus(path) {
+    const url = maskUrl(this.baseUrl, "/api/splat/auto", path);
+    return readJson(await fetch(url, noStore()));
+  }
+
+  async cancelAutoSplat(path) {
+    const url = maskUrl(this.baseUrl, "/api/splat/auto", path);
     return readJson(await fetch(url, noStore({ method: "DELETE" })));
   }
 

@@ -185,6 +185,24 @@
             <option value="2048"></option>
           </datalist>
 
+          <label class="range-row" for="splat-max-resolution">
+            <span>
+              <strong>Splat generation resolution</strong>
+              <small>Long edge uploaded for image-to-splat generation.</small>
+            </span>
+            <output id="splat-max-resolution-value" for="splat-max-resolution">1024 px</output>
+          </label>
+          <input
+            id="splat-max-resolution"
+            name="splatMaxResolution"
+            type="range"
+            min="64"
+            max="2048"
+            step="1"
+            value="1024"
+            list="adm-max-resolution-options"
+          />
+
           <label class="toggle-row" for="auto-generate-depth">
             <span>
               <strong>Generate depth on upload</strong>
@@ -484,78 +502,109 @@
     </main>
 
     <section id="browse-shell" class="browse-shell" hidden aria-label="Souvenir browse mode">
-      <header class="browse-title-bar">
+      <header class="browse-topbar">
         <button id="exit-browse" class="icon-button browse-back" type="button" aria-label="Exit browse mode">←</button>
-        <div>
-          <p class="panel-kicker">BROWSE MODE</p>
-          <h2>Souvenir library</h2>
-        </div>
-        <p id="browse-selection-status" class="browse-selection-status" role="status">No media selected</p>
-        <button id="browse-select-all" class="secondary-button compact-button" type="button">Select all</button>
-      </header>
-      <nav id="browse-breadcrumbs" class="browse-breadcrumbs" aria-label="Current media folder"></nav>
-      <div class="browse-toolbar">
-        <label>
-          <span>Sort</span>
-          <select id="browse-sort">
-            <option value="name">Name</option>
-            <option value="mtime">Newest</option>
-            <option value="size">Size</option>
-          </select>
-        </label>
-        <label>
-          <span>Show</span>
-          <select id="browse-type-filter">
-            <option value="all">Images and videos</option>
-            <option value="image">Images</option>
-            <option value="video">Videos</option>
-          </select>
-        </label>
-        <label>
-          <span>Tags applied</span>
-          <select id="browse-tag-count-filter">
-            <option value="all">Any number</option>
-            <option value="0">0 tags</option>
-            <option value="1-2">1–2 tags</option>
-            <option value="3-10">3–10 tags</option>
-            <option value="10+">10+ tags</option>
-            <option value="<=1">Less than or equal to 1 tag</option>
-          </select>
-        </label>
-        <button id="browse-up" class="secondary-button compact-button" type="button">Up one folder</button>
-        <button id="browse-prev" class="secondary-button compact-button" type="button">← Prev</button>
-        <button id="browse-next" class="secondary-button compact-button" type="button">Next →</button>
+        <nav id="browse-breadcrumbs" class="browse-breadcrumbs" aria-label="Current media folder"></nav>
         <p id="browse-state" class="browse-state" role="status" aria-live="polite"></p>
-      </div>
+        <div class="browse-topbar-actions">
+          <label class="browse-control">
+            <span>Sort</span>
+            <select id="browse-sort">
+              <option value="name">Name</option>
+              <option value="mtime">Newest</option>
+              <option value="size">Size</option>
+            </select>
+          </label>
+          <label class="browse-control">
+            <span>Show</span>
+            <select id="browse-type-filter">
+              <option value="all">All</option>
+              <option value="image">Images</option>
+              <option value="video">Videos</option>
+            </select>
+          </label>
+          <label class="browse-control">
+            <span>Tags</span>
+            <select id="browse-tag-count-filter">
+              <option value="all">Any</option>
+              <option value="0">0</option>
+              <option value="1-2">1–2</option>
+              <option value="3-10">3–10</option>
+              <option value="10+">10+</option>
+              <option value="<=1">≤ 1</option>
+            </select>
+          </label>
+          <button id="browse-up" class="icon-button browse-action" type="button" aria-label="Up one folder" title="Up one folder">↑</button>
+          <button id="browse-prev" class="icon-button browse-action" type="button" aria-label="Previous page" title="Previous page">‹</button>
+          <button id="browse-next" class="icon-button browse-action" type="button" aria-label="Next page" title="Next page">›</button>
+          <button id="browse-fullscreen" class="icon-button browse-action" type="button" aria-label="Enter fullscreen" aria-pressed="false" title="Enter fullscreen">⛶</button>
+          <button id="browse-select-mode" class="secondary-button compact-button browse-text-action" type="button" aria-pressed="false">Select</button>
+          <button id="browse-tags-toggle" class="secondary-button compact-button browse-text-action" type="button" aria-expanded="false" aria-controls="browse-tags-panel">Tags</button>
+        </div>
+      </header>
       <div class="browse-workspace">
         <main id="browse-grid" class="browse-grid" aria-label="Media files"></main>
-        <aside class="browse-tags" aria-labelledby="browse-tags-heading">
+      </div>
+      <aside id="browse-tags-panel" class="browse-tags" aria-labelledby="browse-tags-heading" hidden>
+        <div class="browse-tags-heading">
           <div>
             <p class="panel-kicker">SHARED TAGS</p>
             <h3 id="browse-tags-heading">Tag selection</h3>
           </div>
-          <p id="browse-tags-help">Select one or more files to edit their tags.</p>
-          <fieldset id="browse-tag-list" disabled></fieldset>
-          <p id="browse-tag-error" class="browse-error" role="alert" hidden></p>
-        </aside>
-      </div>
+          <button id="browse-tags-close" class="icon-button" type="button" aria-label="Close tag panel">×</button>
+        </div>
+        <div class="browse-tags-selection">
+          <p id="browse-selection-status" class="browse-selection-status" role="status">No media selected</p>
+          <button id="browse-select-all" class="secondary-button compact-button" type="button">Select all</button>
+        </div>
+        <p id="browse-tags-help">Select one or more files to edit their tags.</p>
+        <fieldset id="browse-tag-list" disabled></fieldset>
+        <p id="browse-tag-error" class="browse-error" role="alert" hidden></p>
+      </aside>
       <div id="browse-viewer" class="browse-viewer" role="dialog" aria-modal="true" aria-labelledby="browse-viewer-title" hidden>
+        <div id="browse-viewer-backdrop" class="browse-viewer-backdrop" aria-hidden="true"></div>
         <header class="browse-viewer-bar">
           <button id="browse-viewer-close" class="icon-button" type="button" aria-label="Close media preview">×</button>
-          <h3 id="browse-viewer-title"></h3>
+          <h3 id="browse-viewer-title" class="visually-hidden"></h3>
+          <span class="browse-viewer-spacer" aria-hidden="true"></span>
           <div id="browse-image-controls" class="browse-image-controls">
-            <button id="browse-zoom-out" class="secondary-button compact-button" type="button" aria-label="Zoom out">−</button>
+            <button id="browse-zoom-out" class="icon-button" type="button" aria-label="Zoom out">−</button>
             <output id="browse-zoom-value">100%</output>
-            <button id="browse-zoom-in" class="secondary-button compact-button" type="button" aria-label="Zoom in">+</button>
+            <button id="browse-zoom-in" class="icon-button" type="button" aria-label="Zoom in">+</button>
             <button id="browse-fit" class="secondary-button compact-button" type="button">Fit</button>
           </div>
+          <div id="browse-video-controls" class="browse-video-controls" hidden>
+            <button id="browse-video-loop" class="secondary-button compact-button" type="button" aria-pressed="true">Loop on</button>
+            <label class="browse-speed">
+              <span>Speed</span>
+              <select id="browse-video-speed">
+                <option value="0.25">0.25×</option>
+                <option value="0.5">0.5×</option>
+                <option value="0.75">0.75×</option>
+                <option value="1" selected>1×</option>
+                <option value="1.25">1.25×</option>
+                <option value="1.5">1.5×</option>
+                <option value="2">2×</option>
+              </select>
+            </label>
+          </div>
+          <button id="browse-viewer-fullscreen" class="icon-button" type="button" aria-label="Enter fullscreen" aria-pressed="false" title="Enter fullscreen">⛶</button>
         </header>
         <button id="browse-viewer-prev" class="browse-viewer-nav previous" type="button" aria-label="Previous media">‹</button>
         <div id="browse-viewer-stage" class="browse-viewer-stage">
-          <img id="browse-viewer-image" alt="" draggable="false" hidden />
-          <video id="browse-viewer-video" controls playsinline hidden></video>
+          <div id="browse-viewer-content" class="browse-viewer-content">
+            <img id="browse-viewer-image" alt="" draggable="false" hidden />
+            <video id="browse-viewer-video" controls playsinline preload="metadata" hidden></video>
+          </div>
         </div>
         <button id="browse-viewer-next" class="browse-viewer-nav next" type="button" aria-label="Next media">›</button>
+        <button id="browse-viewer-tags-toggle" class="browse-viewer-tags-toggle" type="button" aria-controls="browse-viewer-tags" aria-expanded="false" aria-label="Show tags for this media">#</button>
+        <aside id="browse-viewer-tags" class="browse-viewer-tags" hidden aria-label="Tags applied to this media">
+          <p class="panel-kicker">TAGGED WITH</p>
+          <div id="browse-viewer-tag-pills" class="browse-viewer-tag-pills"></div>
+          <p id="browse-viewer-tags-status" class="browse-viewer-tags-status" role="status"></p>
+          <p class="browse-viewer-tags-hint">Choose a tag to open another random item with it.</p>
+        </aside>
       </div>
     </section>
 
@@ -566,14 +615,23 @@
           <p class="tagging-kicker">TAGGING MODE</p>
           <h2 class="tagging-title">Tag your memories</h2>
         </div>
-      </header>
-      <div class="tagging-session-hud">
         <div class="tagging-remaining-panel">
           <p id="tagging-remaining-text" class="tagging-remaining-text">0 images remaining</p>
           <div class="tagging-remaining-track" aria-hidden="true">
             <div id="tagging-remaining-fill" class="tagging-remaining-fill"></div>
           </div>
         </div>
+        <div id="tagging-tag-info" class="tagging-tag-info tagging-tag-info--no-image">
+          <div id="tagging-tag-label" class="tagging-tag-label" aria-live="polite"></div>
+          <div id="tagging-tag-progress" class="tagging-tag-progress"></div>
+        </div>
+        <button id="tagging-next" class="tagging-next-btn" type="button" disabled>
+          Next tag →
+        </button>
+        <button id="tagging-stats-toggle" class="tagging-header-button" type="button" aria-expanded="false" aria-controls="tagging-session-hud">Stats</button>
+        <button id="tagging-fullscreen" class="tagging-header-button tagging-fullscreen" type="button" aria-label="Enter fullscreen" aria-pressed="false" title="Enter fullscreen">⛶</button>
+      </header>
+      <div id="tagging-session-hud" class="tagging-session-hud" role="region" aria-label="Tagging statistics" hidden>
         <div class="tagging-stats">
           <div class="tagging-stat-card">
             <span>Tag timer</span>
@@ -620,15 +678,6 @@
             <strong id="tagging-score">0</strong>
           </div>
         </div>
-      </div>
-      <div class="tagging-tag-bar">
-        <div id="tagging-tag-info" class="tagging-tag-info tagging-tag-info--no-image">
-          <div id="tagging-tag-label" class="tagging-tag-label" aria-live="polite"></div>
-          <div id="tagging-tag-progress" class="tagging-tag-progress"></div>
-        </div>
-        <button id="tagging-next" class="tagging-next-btn" type="button" disabled>
-          Next tag →
-        </button>
       </div>
       <div class="tagging-grid-area">
         <div id="tagging-grid" class="tagging-grid" role="list" aria-label="Media files for tagging"></div>

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import HTTPException
-from PIL import Image, ImageFilter, UnidentifiedImageError
+from PIL import Image, ImageFilter, ImageOps, UnidentifiedImageError
 
 from .media import INTERNAL_DIRECTORIES, MASK_DIRECTORY, media_type, media_url, relative_text, resolve_under_root
 
@@ -69,7 +69,7 @@ class MaskStore:
     ) -> dict[str, bool | int | str | None]:
         try:
             with Image.open(self._root / relative) as source:
-                source_size = source.size
+                source_size = ImageOps.exif_transpose(source).size
         except (OSError, UnidentifiedImageError) as error:
             raise HTTPException(422, "source image could not be read") from error
         normalized_binary = normalize_png(data, expected_dimensions=source_size)
@@ -296,7 +296,12 @@ def normalize_png(
                     raise HTTPException(422, "mask body must be a PNG")
                 width, height = image.size
                 if expected_dimensions is not None and (width, height) != expected_dimensions:
-                    raise HTTPException(422, "generated mask dimensions must match the source image")
+                    raise HTTPException(
+                        422,
+                        "generated mask dimensions "
+                        f"{width}x{height} must match the source image "
+                        f"{expected_dimensions[0]}x{expected_dimensions[1]}",
+                    )
                 if (
                     expected_dimensions is None
                     and (not 0 < width <= MAX_MASK_DIMENSION or not 0 < height <= MAX_MASK_DIMENSION)
@@ -326,4 +331,26 @@ def blurred_mask_png(binary_png: bytes, blur: int) -> bytes:
     blurred_rgba.putalpha(blurred_alpha)
     output = BytesIO()
     blurred_rgba.save(output, format="PNG")
+    return output.getvalue()
+
+
+def foreground_mask_rgba_png(
+    foreground: Image.Image,
+    output_size: tuple[int, int],
+    *,
+    threshold: float,
+) -> bytes:
+    """Convert a ComfyUI foreground mask into Souvenir's background-alpha PNG."""
+    threshold_value = round(max(0.0, min(1.0, threshold)) * 255)
+    binary = foreground.convert("L").point(
+        lambda value: 255 if value >= threshold_value else 0,
+        mode="L",
+    )
+    background = ImageOps.invert(binary)
+    if background.size != output_size:
+        background = background.resize(output_size, Image.Resampling.NEAREST)
+    rgba = Image.new("RGBA", background.size, (255, 255, 255, 0))
+    rgba.putalpha(background)
+    output = BytesIO()
+    rgba.save(output, format="PNG")
     return output.getvalue()

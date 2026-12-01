@@ -39,6 +39,32 @@ SOUVENIR_UPLOAD_DIRNAME=uploads \
 ./start.sh
 ```
 
+### GPU features (remote ComfyUI)
+
+Souvenir does not run inference on the local machine. Auto mask (BiRefNet
+background removal), automatic depth fields (Depth Anything 3), and image-to-3D
+gaussian splats (TripoSplat) are forwarded to a ComfyUI server on the local
+network. The default backend is `http://delphi:8188`:
+
+```bash
+# Point at another ComfyUI host/port (or a LAN IP if delphi does not resolve)
+SOUVENIR_COMFYUI_URL=http://192.168.1.20:8188 ./start.sh
+```
+
+The ComfyUI server must expose the core ComfyUI 0.37+ nodes `RemoveBackground` /
+`LoadBackgroundRemovalModel`, `LoadDA3Model` / `DA3Inference` / `DA3Render`, and
+the TripoSplat nodes `TripoSplatPreprocessImage` / `TripoSplatConditioning` /
+`VAEDecodeTripoSplat` / `SplatToFile3D` / `SaveGLB`. Check the backend and
+install the required model files on the GPU host once:
+
+```bash
+python scripts/install_comfyui_models.py --check   # verify backend + models
+python scripts/install_comfyui_models.py           # download missing models over SSH
+```
+
+See [doc/comfyui-backend.md](doc/comfyui-backend.md) for configuration,
+troubleshooting, and the model download details.
+
 On first start, install the generated
 `<media home>/.souvenir-certs/ca.pem` certificate authority on the Quest. Then
 connect to `https://<server IP>:<port>` in Quest Browser.
@@ -66,7 +92,8 @@ In XR mode, the interface is fully controllable by hand-tracking only (no contro
 A small panel allows the user to create or remove virtual panels. 
 
 Panels are flat screens that the user can move and resize, and that display either
-a single image, video or automatic slideshow.
+a single image, video or automatic slideshow. A picture can also be shown with a
+generated 3D depth field or as a generated gaussian splat.
 
 When a new panel is added, it is blank. Pointing at it shows a set of icons on 
 its top left corner:

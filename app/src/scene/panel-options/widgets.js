@@ -9,6 +9,7 @@ import {
 import {
   COLOR_SWATCHES,
   DEPTH_LABEL_HEIGHT,
+  OPTIONS_ROW,
   PADDING,
   PANEL_WIDTH,
   SWATCH_SIZE,
@@ -99,15 +100,14 @@ export function addTitle(content, topY) {
 }
 
 export function addOptionsRow(content, widgets, y) {
-  for (const [index, [label, action]] of [
-    ["Mask", "toggle-mask"],
-    ["Edit BG", "edit-erase-mask"],
-    ["3D Mode", "toggle-3d-mode"],
-  ].entries()) {
+  const count = OPTIONS_ROW.length;
+  const width = 0.19;
+  const step = 0.205;
+  for (const [index, [label, action]] of OPTIONS_ROW.entries()) {
     content.add(widgets.button(label, action, {
-      x: (index - 1) * 0.255,
+      x: (index - (count - 1) / 2) * step,
       y,
-      width: 0.23,
+      width,
     }));
   }
 }
@@ -184,12 +184,17 @@ export function addDepthSection(content, widgets, {
     setButtonState(b, { active });
     content.add(b);
   }
-  content.add(widgets.button("Delete depth", "delete-depth-mask", {
-    x: 0,
-    y: deleteDepthButtonY,
-    width: 0.34,
-    height: 0.05,
-  }));
+  for (const [index, [label, action]] of [
+    ["Delete depth", "delete-depth-mask"],
+    ["Delete splat", "delete-splat"],
+  ].entries()) {
+    content.add(widgets.button(label, action, {
+      x: (index - 0.5) * 0.31,
+      y: deleteDepthButtonY,
+      width: 0.29,
+      height: 0.05,
+    }));
+  }
 }
 
 export function addLightingSection(content, widgets, layout, settings) {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import uuid
 from datetime import datetime, timezone
@@ -15,10 +16,12 @@ from PIL import Image, UnidentifiedImageError
 
 from .auto_depth import AutoDepthGenerator, AutoDepthService
 from .auto_mask import AutoMaskGenerator, AutoMaskService
+from .auto_splat import AutoSplatService, SplatGenerator
 from .commentary import COMMENTARY_TYPES, commentary_entries, commentary_type, resolve_commentary_file
 from .depth_maps import MAX_DEPTH_MAP_BYTES, DepthMapStore
 from .media import TTS_WORK_DIRNAME, content_type, file_etag, is_allowed, is_internal_path, is_media, media_type, media_url, metadata, parse_included_dirs, poster_cache_variants, relative_text, resolve_under_root
 from .masks import MAX_MASK_BYTES, MaskStore
+from .splats import MAX_SPLAT_BYTES, SPLAT_MEDIA_TYPE, SplatStore
 from .tags import DEFAULT_ADM_DEPTH_INTENSITY, TagStore
 from .thumbnails import POSTER_TIME_MAX, POSTER_TIME_MIN, create_thumbnail
 from .trash import move_media
@@ -146,12 +149,15 @@ def add_routes(
     upload_root: Path,
     auto_mask_generator: AutoMaskGenerator | None = None,
     auto_depth_generator: AutoDepthGenerator | None = None,
+    auto_splat_generator: SplatGenerator | None = None,
     tts_generator: TtsGenerator | None = None,
 ) -> None:
     masks = MaskStore(root)
     auto_masks = AutoMaskService(root, masks, generator=auto_mask_generator)
     depth_maps = DepthMapStore(root)
     auto_depth = AutoDepthService(root, depth_maps, generator=auto_depth_generator)
+    splats = SplatStore(root)
+    auto_splat = AutoSplatService(root, splats, masks, generator=auto_splat_generator)
     tts = (
         CommentaryTtsService(commentary_root / TTS_WORK_DIRNAME, generator=tts_generator)
         if commentary_root is not None
@@ -159,6 +165,7 @@ def add_routes(
     )
     app.state.auto_mask_service = auto_masks
     app.state.auto_depth_service = auto_depth
+    app.state.auto_splat_service = auto_splat
     app.state.commentary_tts = tts
     tags = TagStore(root)
 
@@ -238,6 +245,44 @@ def add_routes(
                 "ambient_intensity": float(setting.get("ambient_intensity", 0.5)) if isinstance(setting, dict) else 0.5,
             }
         return {"path": relative_text(relative), "entries": entries, "directories": [entry for entry in entries if entry["kind"] == "directory"], "files": [entry for entry in entries if entry["kind"] == "file"], "total": total, "limit": limit, "offset": offset, "has_more": offset + len(entries) < total}
+
+    @app.get("/api/media/item")
+    def media_item(path: str = Query(default="")) -> Response:
+        relative = _media_relative(root, path)
+        source = root / relative
+        return _no_store({
+            "entry": metadata(root, source, tag_ids=tags.tag_ids(relative)),
+        })
+
+    @app.get("/api/media/random")
+    def random_tagged_media(
+        tag_id: str = Query(default=""),
+        include: list[str] = Query(default=[]),
+        included_dirs: list[str] = Query(default=[]),
+        exclude: str = Query(default=""),
+    ) -> Response:
+        requested_tag = tag_id.strip()
+        if not requested_tag:
+            raise HTTPException(422, "tag_id is required")
+        allowed = _included(root, include, included_dirs)
+        assignments = tags.assignments()
+        candidates: list[tuple[Path, Path, list[str]]] = []
+        for path, assigned_ids in assignments.items():
+            if requested_tag not in assigned_ids or path == exclude:
+                continue
+            try:
+                resolved, relative = resolve_under_root(root, path, directory=False)
+            except HTTPException:
+                continue
+            if is_internal_path(relative) or not is_allowed(relative, allowed) or not is_media(resolved):
+                continue
+            candidates.append((resolved, relative, assigned_ids))
+        if not candidates:
+            return _no_store({"entry": None})
+        resolved, relative, assigned_ids = random.choice(candidates)
+        return _no_store({
+            "entry": metadata(root, resolved, tag_ids=assigned_ids),
+        })
 
     @app.post("/api/uploads", status_code=201)
     async def upload_images(
@@ -584,6 +629,7 @@ def add_routes(
         tags.remove_media(relative)
         masks.delete(relative)
         depth_maps.delete(relative)
+        splats.delete(relative)
         try:
             variants = poster_cache_variants(root, relative)
             for cache in variants:
@@ -596,6 +642,7 @@ def add_routes(
             ) from error
         auto_masks.cancel(relative)
         auto_depth.cancel(relative)
+        auto_splat.cancel(relative)
         return _no_store({"path": relative_text(relative), "trashed": True})
 
     @app.get("/api/mask-info")
@@ -709,6 +756,48 @@ def add_routes(
     def cancel_auto_depth(path: str):
         relative = _image_relative(root, path)
         return _no_store(auto_depth.cancel(relative))
+
+    @app.get("/api/splat-info")
+    def splat_info(path: str):
+        relative = splats.image_relative(path)
+        return Response(
+            content=json_response(splats.info(relative)),
+            media_type="application/json",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/splat")
+    def get_splat(path: str):
+        relative = splats.image_relative(path)
+        info = splats.info(relative)
+        data = splats.read(relative)
+        headers = {"Cache-Control": "private, max-age=86400"}
+        if info.get("updated_at"):
+            headers["ETag"] = f'"{info["updated_at"]}"'
+        return Response(content=data, media_type=SPLAT_MEDIA_TYPE, headers=headers)
+
+    @app.delete("/api/splat")
+    def delete_splat(path: str):
+        relative = splats.image_relative(path)
+        return splats.delete(relative)
+
+    @app.post("/api/splat/auto")
+    def request_auto_splat(
+        path: str,
+        max_resolution: int = Query(default=1024, ge=64, le=2048),
+    ):
+        relative = _image_relative(root, path)
+        return _no_store(auto_splat.request(relative, max_dimension=max_resolution))
+
+    @app.get("/api/splat/auto")
+    def auto_splat_status(path: str):
+        relative = _image_relative(root, path)
+        return _no_store(auto_splat.status(relative))
+
+    @app.delete("/api/splat/auto")
+    def cancel_auto_splat(path: str):
+        relative = _image_relative(root, path)
+        return _no_store(auto_splat.cancel(relative))
 
     @app.post("/api/adm/auto")
     def request_adm(

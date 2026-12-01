@@ -17,6 +17,8 @@ Souvenir is designed around a few constraints:
 - Durable masks, shared tags, commentary assignments, captions, and per-sound
   volume belong to the server; per-device UI/layout preferences belong to
   browser storage.
+- GPU inference (auto masks and depth fields) is delegated to a ComfyUI server
+  on the local network; the Souvenir server itself has no torch/CUDA stack.
 
 ## System context
 
@@ -26,6 +28,7 @@ flowchart LR
   Browser[Quest Browser<br/>Portal + Three.js/OpenXR client]
   Supervisor[Python console supervisor]
   Worker[Uvicorn worker<br/>FastAPI application]
+  Comfy[ComfyUI on LAN<br/>delphi:8188]
   Library[(Configured media root)]
   Commentary[(Optional commentary root)]
   Internal[(Internal data<br/>certs, thumbnails, masks,<br/>tags + commentary metadata)]
@@ -35,6 +38,8 @@ flowchart LR
   Supervisor -->|spawn, stop, \\r restart| Worker
   Worker -->|safe relative paths| Library
   Worker -->|safe audio-relative paths| Commentary
+  Worker -->|scaled PNG + workflow| Comfy
+  Comfy -->|mask/depth PNG| Worker
   Worker --> Internal
   Worker -->|static app/dist| Browser
   Browser -->|settings + library-scoped layout| LocalStorage[(Browser localStorage)]
@@ -48,7 +53,7 @@ same address.
 
 | Path | Responsibility |
 |---|---|
-| `server/` | FastAPI application, media/commentary filesystem boundaries, TLS, thumbnails, masks, tags, commentary metadata, scan progress, and supervision |
+| `server/` | FastAPI application, media/commentary filesystem boundaries, TLS, thumbnails, masks, tags, commentary metadata, scan progress, ComfyUI GPU client, and supervision |
 | `app/` | Portal HTML/CSS, renderer-independent client core, Three.js scene, OpenXR input, and bundled assets |
 | `test/server/` | Pytest unit and API tests |
 | `test/client/` | Vitest tests for state, geometry, persistence, and media-layout logic |
@@ -92,6 +97,10 @@ The supervisor logic is split between:
 - `SOUVENIR_MEDIA_HOME` (required existing directory)
 - `SOUVENIR_COMMENTARY_DIR` (optional existing audio directory)
 - `SOUVENIR_PORT` (default `8000`)
+- `SOUVENIR_COMFYUI_URL` (default `http://delphi:8188`)
+- `SOUVENIR_COMFYUI_TIMEOUT` (workflow wait, default `300` seconds)
+- `SOUVENIR_COMFYUI_MASK_MODEL` / `SOUVENIR_COMFYUI_DEPTH_MODEL`
+  (ComfyUI model file names; see `doc/comfyui-backend.md`)
 
 It also derives a versioned SHA-256 `library_id` from the canonical resolved
 root. The ID does not reveal the raw path and lets the client distinguish, for
@@ -139,6 +148,7 @@ querying a persistent index.
   - `.souvenir-thumbnails`
   - `.souvenir-masks`
   - `.souvenir-depth`
+  - `.souvenir-splats`
   - `.trashcan`
 - The internal `.souvenir-tags.json` state file is likewise excluded from media
   listings and direct file/thumbnail access.
@@ -151,10 +161,10 @@ identifiers.
 `<media root>/.trashcan`, mirroring the file's relative directory structure and
 uniquifying collisions with a numeric suffix. The move is the authoritative
 step; afterwards the server purges that media's derived state (media tag
-assignments, ADM settings, mask, depth map, cached thumbnail, and any queued
-auto mask/depth jobs). `.trashcan` follows the same containment rules as the
-other internal directories and is excluded from scans, listings, and direct
-media routes.
+assignments, ADM settings, mask, depth map, splat, cached thumbnail, and any
+queued auto mask/depth/splat jobs). `.trashcan` follows the same containment
+rules as the other internal directories and is excluded from scans, listings,
+and direct media routes.
 
 ### API surface
 
@@ -164,6 +174,8 @@ media routes.
 | `GET /api/library-status` | First-load scan progress plus `library_id` |
 | `GET /api/tree` | Recursive directory metadata |
 | `GET /api/media?path=` | One directory's child directories and media entries, with optional `sort`, bounded `limit`/`offset` pagination (default 200, max 500), and `total`/`has_more`; the portal and XR browser request the 500 maximum and page that result client-side |
+| `GET /api/media/item?path=` | One validated media entry with its metadata and applied tag IDs, used to reopen a shared viewer URL |
+| `GET /api/media/random?tag_id=` | One random media entry carrying the requested tag across the browsable media home, with optional `included_dirs` scope and an `exclude` path used to avoid reopening the current item |
 | `DELETE /api/media?path=` | Move a validated media file to the internal `.trashcan` and purge its derived state |
 | `POST /api/uploads` | Validate and store one or more uploaded images or videos under `<media_home>/<upload_dirname>`. Optional `auto_depth`/`auto_mask` flags queue queued images for ADM depth and background mask generation via the existing services. |
 | `GET, HEAD /api/file?path=` | Full or single-range media streaming with `ETag`/`If-Range` support |
@@ -172,6 +184,10 @@ media routes.
 | `GET /api/mask?path=` | Raw persisted erase-mask PNG |
 | `PUT /api/mask?path=&blur=` | Validate and save normalized PNG + blur metadata |
 | `DELETE /api/mask?path=` | Idempotently remove a media mask |
+| `GET, PUT, DELETE /api/depth` | Depth-map PNG, metadata, and deletion |
+| `GET /api/splat-info?path=` | No-store splat presence, timestamp, and versioned URL |
+| `GET, DELETE /api/splat?path=` | Raw gzipped SPZ bytes or deletion |
+| `POST, GET, DELETE /api/splat/auto?path=` | Queue, poll, or cancel TripoSplat generation |
 | `GET, POST /api/tags` | List or create shared tag definitions |
 | `PATCH, DELETE /api/tags/{id}` | Rename or delete a stable tag definition |
 | `GET, PUT /api/media-tags?path=` | Read or replace one media file's tag IDs |
@@ -206,10 +222,59 @@ and `max_resolution=<admMaxResolution>` to `POST /api/uploads`. After the files
 are written, the upload endpoint enqueues each created media path into
 `AutoDepthService` and/or `AutoMaskService` and returns their job snapshots in a
 new `auto: {depth: [...], mask: [...]}` response field (empty arrays when no
-flag is set). The in-process queue workers generate the artifacts into
-`.souvenir-depth/` and `.souvenir-masks/` exactly like in-app ADM and Auto Mask
-requests; queued/running jobs for the same path are deduplicated by the
-services.
+flag is set). The in-process queue workers forward each job to ComfyUI and store
+the returned artifacts into `.souvenir-depth/` and `.souvenir-masks/` exactly
+like in-app ADM and Auto Mask requests; queued/running jobs for the same path are
+deduplicated by the services.
+
+### GPU inference and ComfyUI
+
+`server/comfyui.py` is the only GPU boundary. It speaks ComfyUI's REST API with
+the Python standard library (no torch, transformers, or local model downloads):
+
+1. `ComfyUiAutoMaskGenerator` / `ComfyUiAutoDepthGenerator` /
+   `ComfyUiAutoSplatGenerator` decode the source, resize it to the requested
+   inference dimension, and upload a temporary PNG.
+2. `mask_workflow` runs `LoadImage → LoadBackgroundRemovalModel →
+   RemoveBackground → MaskToImage → PreviewImage` (BiRefNet).
+3. `depth_workflow` runs `LoadImage → LoadDA3Model → DA3Inference (mono) →
+   DA3Render (min_max depth) → PreviewImage` (Depth Anything 3).
+4. `splat_workflow` runs the same BiRefNet mask through TripoSplat
+   (`TripoSplatPreprocessImage → TripoSplatConditioning → KSampler →
+   VAEDecodeTripoSplat → SplatToFile3D(spz) → SaveGLB`), and also previews the
+   mask so the service can persist it alongside the splat.
+5. The client polls `/history/<prompt_id>`, downloads `/view`, and returns PNG
+   or SPZ bytes in the existing `(bytes, device)` generator contracts. `device`
+   is `comfyui`.
+
+`AutoSplatService` stores the SPZ under `.souvenir-splats` and, when the image
+has no existing mask, the automatic BiRefNet mask under `.souvenir-masks`
+(manual masks are never overwritten). Its status snapshot contains both `splat`
+and `mask` info so the client can refresh the cutout after generation.
+Delete/trash purges `.souvenir-splats` with the other derived state.
+
+Configuration comes from `SOUVENIR_COMFYUI_URL` (default
+`http://delphi:8188`), `SOUVENIR_COMFYUI_TIMEOUT`, and the mask/depth/splat
+model file names (see `server/config.py:comfyui_settings`). The worker tolerates
+ComfyUI queue delays up to the timeout, removes cancelled queued prompts with
+`POST /queue`, and interrupts only its own running prompt with
+`POST /interrupt {"prompt_id": ...}` so sharing the GPU host with
+`delphi-comfyui` tooling is safe. Failures are reported through the existing
+auto mask/depth/splat status `error` field; the server never silently falls back
+to CPU inference.
+
+The browser renders splats with Spark (`@sparkjsdev/spark`). The library is
+imported lazily on first use, a single `SparkRenderer` is attached to the main
+scene, and each panel owns a `SplatMesh` constrained to `raycastable: false`.
+The invisible panel surface remains the ray/UV proxy, so panel selection, mask
+editing, and gestures continue to work. Splat mode is mutually exclusive with
+the depth-displacement mode per panel.
+
+Model files live on the GPU host, not in the media root. They are installed or
+re-downloaded with `scripts/install_comfyui_models.py`, which checks the HTTP
+API, verifies files over SSH, and downloads only missing artifacts. See
+[comfyui-backend.md](comfyui-backend.md) for the model list, provisioning, and
+troubleshooting.
 
 ### Thumbnails and masks
 
@@ -323,9 +388,21 @@ Commentary failures remain local and do not gate gallery launch.
 
 `app/src/ui/browse-controller.js:BrowseController` owns the non-Three.js Browse
 Mode workspace. It reuses selected-directory constraints and `MediaApi`
-directory responses, renders folder/media cards, manages keyboard and range
-selection, and switches between an image transform viewer and native HTML video.
-Pure selection, bulk-tag, and bounded image-transform calculations live in
+directory responses, renders a thumbnail-first grid, opens media in a
+full-window viewer, and manages select-mode, keyboard, and range selection. The
+viewer fills letterbox space with a blurred thumbnail of the current media and
+uses one shared transform for images, animated GIFs, and native HTML video.
+Wheel and two-pointer pinch zoom provide bounded panning. A synchronized
+Fullscreen API toggle in both the browse header and viewer enters browser
+fullscreen for the workspace. Videos autoplay on open,
+loop by default, and expose loop and playback-rate controls; playback rate is
+stored per media path and `library_id` in
+`souvenir.browse.video-speeds.v1`. Opening a media item writes its relative path
+to the page URL as the `media` query parameter, and loading that URL reopens the
+item through `GET /api/media/item`. A tag-pill drawer calls
+`GET /api/media/random` to open another random item carrying the same tag from
+anywhere in the media home. Pure selection, bulk-tag, speed-memory,
+playback-rate, applied-tag, and bounded transform calculations live in
 `app/src/core/browse.js`. Multi-file edits send complete per-file assignments to
 `PUT /api/media-tags/bulk`; `TagStore` validates the complete batch and writes
 the metadata file once under its lock, so invalid input cannot leave a partially
@@ -336,6 +413,10 @@ tagging session. It accumulates per-cell tag selections for the current 3×3
 grid and persists the whole grid with `PUT /api/media-tags/bulk` each time the
 user advances to the next tag, so progress is saved before the queue is
 exhausted. Exhausting the queue additionally rotates in the next grid batch.
+The grid is the primary layout instead of shrinking beneath the session HUD:
+timers, records, score, commentary, max-tags, and delete controls live in an
+overlay Stats drawer positioned below the measured compact header. The header
+also owns the browser Fullscreen API toggle for the tagging shell.
 
 ### Spatial runtime and ownership
 
@@ -462,7 +543,10 @@ live in
 `app/src/scene/panel-options-view.js:PanelOptionsView`; it rebuilds dynamic tag
 controls only when their definitions, selection, save mode, or panel layout
 changes, and it starts with the tag list collapsed. CPU depth-plane construction
-lives separately in `app/src/scene/depth-surface.js`.
+lives separately in `app/src/scene/depth-surface.js`. Gaussian splats are owned
+by `PanelView` through `SplatMedia`/`SplatMesh`, fitted to the panel with
+`core/splat.js`, and are rendered by the lazily imported Spark renderer.
+`SplatWorkflow` owns splat presence, generation polling, and mode changes.
 
 The options window is a child of its panel, so panel movement carries it along.
 `PanelOptionsView` owns the group-level `gestureTarget`/`manipulation`
@@ -510,7 +594,18 @@ activation-only.
 attached environment chooser, and the scene snapshot controls: a **Snapshot**
 button plus eight fixed numbered slots (filled slots rebuild the scene when
 tapped and clear on press-and-hold). It is movable, while action buttons are
-activation-only. `app/src/scene/snapshot-controller.js:SnapshotController`
+activation-only. Its **Shuffle** button asks `PanelCoordinator.shufflePanels` to
+re-roll every open, non-minimized panel. `app/src/core/shuffle.js` holds the
+renderer-independent selection: `matchesTagFilter` implements the superset tag
+match, and `selectShuffleMedia` resolves panels most-constrained-first while
+excluding every panel's current media and earlier picks, so the result never
+duplicates a media across panels or reuses a panel's own item. The coordinator
+builds the candidate catalog from the server tree across Portal-enabled folders
+(shared with the tag-slideshow playlist and cached briefly), tracks a shuffled
+cross-folder item in the panel runtime's `shuffleItem` (persisted with the
+layout and included in the selected-media lookup, but not in folder
+previous/next order), and force-starts videos picked by a shuffle.
+`app/src/scene/snapshot-controller.js:SnapshotController`
 captures the complete serializable scene (all panels with transforms, scale,
 and settings, plus the focused panel and environment mode) into
 `souvenir.snapshots.v1`; restoring stops all slideshows and rebuilds panels
@@ -646,12 +741,15 @@ reliably darken passthrough.
 
 | Data | Location | Scope |
 |---|---|---|
-| Folder choices, autoplay, slideshow interval, caption size/transparency/distance, upload-generation depth/mask toggles, commentary TTS voice/pitch/rate | `souvenir.settings` in localStorage | Browser/device |
+| Folder choices, autoplay, slideshow interval, caption size/transparency/distance, upload-generation depth/mask toggles, splat generation resolution, commentary TTS voice/pitch/rate | `souvenir.settings` in localStorage | Browser/device |
 | Stable random-sort seed | `souvenir.media-random-seed` in localStorage | Browser/device |
 | Panels, transforms, media state, environment mode, runtime playlists | `souvenir.layout.v1` in localStorage | Browser/device + `library_id` |
 | Eight scene snapshots (panels, transforms, scale, settings, environment, focused panel) | `souvenir.snapshots.v1` in localStorage | Browser/device + `library_id` |
+| Per-video Browse Mode playback speeds | `souvenir.browse.video-speeds.v1` in localStorage | Browser/device + `library_id` |
 | Thumbnail JPEGs | `<media root>/.souvenir-thumbnails` | Server/library |
 | Erase masks and blur metadata | `<media root>/.souvenir-masks` | Server/library, shared by all panels/clients |
+| Depth maps | `<media root>/.souvenir-depth` | Server/library |
+| Gaussian splats (SPZ) | `<media root>/.souvenir-splats` | Server/library |
 | Deleted media | `<media root>/.trashcan` | Server/library, excluded from all media routes |
 | Tag definitions and media assignments | `<media root>/.souvenir-tags.json` | Server/library, shared by all panels/clients |
 | Commentary tags, captions, and volume | `<media root>/.souvenir-tags.json` | Server/library, per-sound metadata |
@@ -701,6 +799,9 @@ Temporary media roots and FastAPI `TestClient` cover:
 - traversal, internal paths, and symlink escape;
 - metadata, byte ranges, and thumbnail caching;
 - mask validation, persistence, concurrency, rollback, and deletion;
+- ComfyUI workflow construction, inference-image scaling, result conversion,
+  timeout/cancel behavior, and unreachable-backend errors against an in-process
+  fake ComfyUI API, including TripoSplat SPZ/mask output extraction;
 - tag schema migration, media/commentary assignments, captions, per-sound
   volume, and atomic concurrent updates;
 - commentary discovery, supported-format filtering, hidden/symlink rejection,
@@ -720,7 +821,7 @@ Pure tests cover:
 - erase-mask strokes, blur/opacity conversion;
 - environment configuration and XR stereo positioning;
 - commentary scoring, caption timelines, camera-facing caption pose, volume
-  normalization, tag normalization, and API error handling.
+  normalization, tag normalization, API error handling, and splat panel fitting.
 
 ### Browser: Playwright
 

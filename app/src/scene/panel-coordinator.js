@@ -21,6 +21,7 @@ import {
   playbackPolicy,
   previousMedia,
   randomMedia,
+  selectShuffleMedia,
   shouldReplayAdvance,
   slideshowTransition,
   sortMedia,
@@ -31,12 +32,15 @@ import { MediaBrowserView } from "./media-browser-view.js";
 import { PanelView } from "./panel-view.js";
 
 const DEFAULT_PANEL_POSITION = { x: 0, y: 1.35, z: -1.45 };
+const LIBRARY_CATALOG_TTL_MS = 15000;
 
 function layoutRuntime(value = {}) {
+  const shuffleItem = value.shuffleItem ? normalizeMediaEntry(value.shuffleItem) : null;
   return {
     playlist: Array.isArray(value.playlist) ? value.playlist.map(normalizeMediaEntry) : [],
     tagPlaylist: Array.isArray(value.tagPlaylist) ? value.tagPlaylist.map(normalizeMediaEntry) : null,
     slideshow: createSlideshowState(value.slideshow ?? {}),
+    shuffleItem: shuffleItem?.path ? shuffleItem : null,
   };
 }
 
@@ -55,6 +59,7 @@ export class PanelCoordinator {
     scene,
     camera,
     maskWorkflow,
+    splatWorkflow = null,
     getEnvironmentMode,
     setEnvironmentMode,
     isZenMode,
@@ -70,6 +75,7 @@ export class PanelCoordinator {
     this.scene = scene;
     this.camera = camera;
     this.maskWorkflow = maskWorkflow;
+    this.splatWorkflow = splatWorkflow;
     this.getEnvironmentMode = getEnvironmentMode;
     this.isZenMode = isZenMode;
     this.updateControls = updateControls;
@@ -90,6 +96,10 @@ export class PanelCoordinator {
     this.browser = null;
     this.saveTimer = null;
     this.overlayScene = null;
+    this.libraryCatalog = null;
+    this.libraryCatalogAt = 0;
+    this.pendingAutoplay = new Map();
+    this.shufflePending = false;
 
     let saved = {
       panels: [],
@@ -135,9 +145,13 @@ export class PanelCoordinator {
 
   getMediaTagLookup() {
     const lookup = new Map(this.mediaTagLookup);
-    for (const runtime of this.runtime.values()) this.rememberMediaTags(runtime.playlist);
+    for (const runtime of this.runtime.values()) {
+      this.rememberMediaTags(runtime.playlist);
+      if (runtime.shuffleItem) this.rememberMediaTags(runtime.shuffleItem);
+    }
     for (const panel of this.panelState.panels) {
-      const selected = this.runtimeFor(panel.id).playlist.find(
+      const runtime = this.runtimeFor(panel.id);
+      const selected = [...runtime.playlist, ...(runtime.shuffleItem ? [runtime.shuffleItem] : [])].find(
         (item) => mediaId(item) === panel.media.selectedId,
       );
       if (selected) this.rememberMediaTags(selected);
@@ -215,9 +229,11 @@ export class PanelCoordinator {
         slideshow: { playing: runtime.slideshow.active },
       });
       view.setTagDefinitions(this.tagDefinitions);
-      const selected = [...runtime.playlist, ...(runtime.tagPlaylist ?? [])].find(
-        (item) => mediaId(item) === panel.media.selectedId,
-      );
+      const selected = [
+        ...runtime.playlist,
+        ...(runtime.tagPlaylist ?? []),
+        ...(runtime.shuffleItem ? [runtime.shuffleItem] : []),
+      ].find((item) => mediaId(item) === panel.media.selectedId);
       if (selected) this.rememberMediaTags(selected);
       view.setMediaTagSelection(selected?.tag_ids ?? []);
       view.setSlideshowTags({
@@ -295,8 +311,10 @@ export class PanelCoordinator {
       runtime.slideshow,
       { type: "set-current", mediaId: mediaId(item), now: performance.now() },
     ).state;
+    const forceAutoplay = this.pendingAutoplay.get(panelId) === mediaId(item);
+    this.pendingAutoplay.delete(panelId);
     const policy = playbackPolicy(item, {
-      autoplayVideos: this.getSettings().autoplayVideos,
+      autoplayVideos: this.getSettings().autoplayVideos || forceAutoplay,
       slideshowActive: runtime.slideshow.active,
     });
     const result = await view.showMedia(
@@ -322,6 +340,11 @@ export class PanelCoordinator {
         });
       }
       this.maskWorkflow.loadPanelEffects(panelId, item, generation);
+      this.splatWorkflow?.loadPanelSplat(panelId, item, generation).catch((error) => {
+        if (this.isCurrentMediaRequest(panelId, item.path, generation)) {
+          this.onError?.(new Error(`Could not load splat: ${error.message}`));
+        }
+      });
     }
     this.scheduleSave();
   }
@@ -418,8 +441,23 @@ export class PanelCoordinator {
     } else if (action === "toggle-mask") {
       this.maskWorkflow.toggleMask(panel);
     } else if (action === "toggle-3d-mode") {
+      this.splatWorkflow?.disablePanel(panel.id);
       this.maskWorkflow.toggleAdm(panel).catch((error) => {
         this.onError?.(new Error(`Could not toggle 3D mode: ${error.message}`));
+      });
+    } else if (action === "toggle-splat-mode") {
+      this.splatWorkflow?.toggleSplat(panel).catch((error) => {
+        this.onError?.(new Error(`Could not toggle splat mode: ${error.message}`));
+      });
+    } else if (action === "splat-generate-confirm") {
+      this.splatWorkflow?.confirmSplatGeneration(panel).catch((error) => {
+        this.onError?.(new Error(`Could not start splat generation: ${error.message}`));
+      });
+    } else if (action === "splat-generate-cancel") {
+      this.splatWorkflow?.cancelSplatPrompt(panel);
+    } else if (action === "delete-splat") {
+      this.splatWorkflow?.deleteSplat(panel).catch((error) => {
+        this.onError?.(new Error(`Could not delete splat data: ${error.message}`));
       });
     } else if (action === "toggle-soft-depth") {
       const next = !this.panelViews.get(panel.id)?.softDepthEnabled;
@@ -508,6 +546,8 @@ export class PanelCoordinator {
     const media = normalizeMediaEntry(entry);
     const runtime = this.runtimeFor(panelId);
     runtime.playlist = context.entries.map(normalizeMediaEntry);
+    runtime.shuffleItem = null;
+    this.pendingAutoplay.delete(panelId);
     this.rememberMediaTags(runtime.playlist);
     this.maskWorkflow.rememberAdm(runtime.playlist);
     this.rememberMediaTags(media);
@@ -526,7 +566,62 @@ export class PanelCoordinator {
     const item = direction === "next"
       ? nextMedia(runtime.playlist, panel.media.selectedId)
       : previousMedia(runtime.playlist, panel.media.selectedId);
-    if (item) this.store.setMedia(panel.id, mediaId(item));
+    if (item) {
+      runtime.shuffleItem = null;
+      this.pendingAutoplay.delete(panel.id);
+      this.store.setMedia(panel.id, mediaId(item));
+    }
+  }
+
+  /**
+   * Replaces the media shown by every open, non-minimized panel with a random
+   * item that carries at least that panel's current tags. Candidates come from
+   * every Portal-enabled folder, each panel is matched independently, and the
+   * result never assigns the same media to two panels or hands a panel its own
+   * current item. Videos are force-started so a shuffled panel does not sit on
+   * a paused frame. The panel's folder playlist is left intact, so the shuffled
+   * item is tracked separately as its runtime `shuffleItem`.
+   */
+  async shufflePanels() {
+    if (this.shufflePending) return null;
+    this.shufflePending = true;
+    try {
+      const catalog = await this.collectLibraryCatalog();
+      const openPanels = this.panelState.panels.filter(
+        (panel) => !panel.minimized && panel.media.selectedId,
+      );
+      if (!openPanels.length || !catalog.length) return null;
+      const lookup = this.getMediaTagLookup();
+      const targets = openPanels.map((panel) => {
+        const runtime = this.runtimeFor(panel.id);
+        const known = [
+          ...runtime.playlist,
+          ...(runtime.tagPlaylist ?? []),
+          ...(runtime.shuffleItem ? [runtime.shuffleItem] : []),
+        ].find((item) => mediaId(item) === panel.media.selectedId);
+        const inCatalog = catalog.find((item) => mediaId(item) === panel.media.selectedId);
+        const tagIds = inCatalog?.tag_ids
+          ?? known?.tag_ids
+          ?? lookup.get(panel.media.selectedId)
+          ?? [];
+        return { id: panel.id, currentId: panel.media.selectedId, tagIds };
+      });
+      const assignments = selectShuffleMedia({
+        panels: targets,
+        catalog,
+        reservedIds: this.panelState.panels.map((panel) => panel.media.selectedId),
+      });
+      for (const [panelId, item] of Object.entries(assignments)) {
+        const panel = this.getPanel(panelId);
+        if (!panel || mediaId(item) === panel.media.selectedId) continue;
+        this.runtimeFor(panelId).shuffleItem = normalizeMediaEntry(item);
+        this.pendingAutoplay.set(panelId, mediaId(item));
+        this.store.setMedia(panelId, mediaId(item));
+      }
+      return Object.keys(assignments).length;
+    } finally {
+      this.shufflePending = false;
+    }
   }
 
   /**
@@ -547,6 +642,7 @@ export class PanelCoordinator {
         ? sourceRuntime.tagPlaylist.map(normalizeMediaEntry)
         : sourceRuntime.tagPlaylist,
       slideshow: createSlideshowState(),
+      shuffleItem: sourceRuntime.shuffleItem ? normalizeMediaEntry(sourceRuntime.shuffleItem) : null,
     });
     try {
       return this.store.add({ ...payload, id: cloneId });
@@ -578,7 +674,7 @@ export class PanelCoordinator {
       { type, now: performance.now() },
     ).state;
     if (runtime.slideshow.active && panel.media.selectedId) {
-      const current = [...runtime.playlist, ...(runtime.tagPlaylist ?? [])].find(
+      const current = [...runtime.playlist, ...(runtime.tagPlaylist ?? []), ...(runtime.shuffleItem ? [runtime.shuffleItem] : [])].find(
         (item) => mediaId(item) === panel.media.selectedId,
       );
       if (current) this.showMedia(panel.id, current);
@@ -613,7 +709,7 @@ export class PanelCoordinator {
 
   advanceSlideshow(panel, event) {
     const runtime = this.#syncSlideshowOptions(panel);
-    const current = [...runtime.playlist, ...(runtime.tagPlaylist ?? [])].find(
+    const current = [...runtime.playlist, ...(runtime.tagPlaylist ?? []), ...(runtime.shuffleItem ? [runtime.shuffleItem] : [])].find(
       (item) => mediaId(item) === panel.media.selectedId,
     );
     if (panel.slideshowMode === "tag" && panel.slideshowTagIds.length
@@ -651,39 +747,66 @@ export class PanelCoordinator {
       return [...selected, ...remaining].slice(0, 5);
     }
 
+  /**
+   * Lists every media item (directories excluded) across the Portal-enabled
+   * folders, walking the server tree. Shared by tag-slideshow playlists and the
+   * shuffle catalog.
+   */
+  async collectEnabledMedia() {
+    const tree = await this.api.tree();
+    const directories = [""];
+    const visit = (node) => {
+      for (const child of node?.children ?? []) {
+        if (child?.kind === "directory") {
+          directories.push(child.path);
+          visit(child);
+        }
+      }
+    };
+    visit(tree);
+    const selectedDirectories = this.getSettings().mediaDirectories;
+    const eligibleDirectories = directories.filter((directory) => selectedDirectories.length === 0
+      || selectedDirectories.some((selected) => directory === selected || directory.startsWith(`${selected}/`)));
+    const payloads = await Promise.all(eligibleDirectories.map((directory) =>
+      this.api.directory(directory, selectedDirectories)));
+    const entries = new Map();
+    for (const payload of payloads) {
+      for (const entry of payload.entries ?? payload.items ?? payload ?? []) {
+        if (entry.kind !== "directory") entries.set(mediaId(entry), normalizeMediaEntry(entry));
+      }
+    }
+    return [...entries.values()];
+  }
+
+  async collectLibraryCatalog() {
+    const now = performance.now();
+    if (this.libraryCatalog && now - this.libraryCatalogAt < LIBRARY_CATALOG_TTL_MS) {
+      return this.libraryCatalog;
+    }
+    const catalog = await this.collectEnabledMedia();
+    this.libraryCatalog = catalog;
+    this.libraryCatalogAt = now;
+    this.rememberMediaTags(catalog);
+    return catalog;
+  }
+
+  invalidateLibraryCatalog() {
+    this.libraryCatalog = null;
+    this.libraryCatalogAt = 0;
+  }
+
   async refreshTagSlideshowPlaylist(panel) {
       if (!panel || panel.slideshowMode !== "tag" || !panel.slideshowTagIds.length) return;
       const generation = (this.tagSlideshowGenerations.get(panel.id) ?? 0) + 1;
       this.tagSlideshowGenerations.set(panel.id, generation);
       this.runtimeFor(panel.id).tagPlaylist = null;
-      const tree = await this.api.tree();
-      const directories = [""];
-      const visit = (node) => {
-        for (const child of node?.children ?? []) {
-          if (child?.kind === "directory") {
-            directories.push(child.path);
-            visit(child);
-          }
-        }
-      };
-      visit(tree);
-      const selectedDirectories = this.getSettings().mediaDirectories;
-      const eligibleDirectories = directories.filter((directory) => selectedDirectories.length === 0
-        || selectedDirectories.some((selected) => directory === selected || directory.startsWith(`${selected}/`)));
-      const payloads = await Promise.all(eligibleDirectories.map((directory) =>
-        this.api.directory(directory, selectedDirectories)));
+      const entries = await this.collectEnabledMedia();
       const current = this.getPanel(panel.id);
       if (this.tagSlideshowGenerations.get(panel.id) !== generation
         || current?.slideshowMode !== "tag"
         || current.slideshowTagIds.join("\u0000") !== panel.slideshowTagIds.join("\u0000")) return;
-      const entries = new Map();
-      for (const payload of payloads) {
-        for (const entry of payload.entries ?? payload.items ?? payload ?? []) {
-          if (entry.kind !== "directory") entries.set(mediaId(entry), normalizeMediaEntry(entry));
-        }
-      }
-      this.runtimeFor(panel.id).tagPlaylist = this.sort([...entries.values()], current.media.sort);
-      this.rememberMediaTags([...entries.values()]);
+      this.runtimeFor(panel.id).tagPlaylist = this.sort(entries, current.media.sort);
+      this.rememberMediaTags(entries);
     }
 
   tick(time, camera = this.camera) {
@@ -761,6 +884,7 @@ export class PanelCoordinator {
   async refreshTagDefinitions() {
     const definitions = normalizedTagDefinitions(await this.api.tags());
     this.tagDefinitions = definitions;
+    this.invalidateLibraryCatalog();
     this.store.reconcileTagFilters(definitions.map((definition) => definition.id));
     for (const view of this.panelViews.values()) view.setTagDefinitions(definitions);
     if (this.browser) {
@@ -786,11 +910,13 @@ export class PanelCoordinator {
   }
 
   applyMediaTagAssignment(path, tagIds) {
+    this.invalidateLibraryCatalog();
     this.mediaTagLookup.set(path, [...tagIds]);
     for (const [panelId, runtime] of this.runtime) {
       for (const item of runtime.playlist) {
         if (item.path === path) item.tag_ids = [...tagIds];
       }
+      if (runtime.shuffleItem?.path === path) runtime.shuffleItem.tag_ids = [...tagIds];
       const panel = this.getPanel(panelId);
       if (panel?.media.selectedId === path) {
         this.panelViews.get(panelId)?.setMediaTagSelection(tagIds);

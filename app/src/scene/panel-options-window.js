@@ -236,7 +236,7 @@ export class PanelOptionsWindow {
     this.body.replaceChildren();
 
     this.body.append(
-      this.#makeRow(OPTIONS_ROW, (label, action) => this.#makeButton(label, action)),
+      this.#makeRow(OPTIONS_ROW, (label, action) => this.#makeButton(label, action), { cols: OPTIONS_ROW.length }),
     );
 
     this.body.append(this.#makeSectionLabel("Panel save mode"));
@@ -251,9 +251,9 @@ export class PanelOptionsWindow {
       (label, action) => this.#makeButton(label, action),
     ));
     this.body.append(this.#makeRow(
-      [["Delete depth", "delete-depth-mask"]],
+      [["Delete depth", "delete-depth-mask"], ["Delete splat", "delete-splat"]],
       (label, action) => this.#makeButton(label, action),
-      { cols: 1 },
+      { cols: 2 },
     ));
 
     this.#appendLightingSection(settings);

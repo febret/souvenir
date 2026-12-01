@@ -15,6 +15,7 @@ Supported formats are JPEG, PNG, WebP, GIF, MP4, and WebM.
 - Python 3.11 or newer
 - Node.js 20.19 or newer
 - A computer and Quest 3 on the same local network
+- A ComfyUI server on the LAN for auto mask and depth generation (optional)
 - Meta Quest Browser with hand tracking enabled
 
 From the Souvenir folder, install the server and build the local web app:
@@ -63,6 +64,19 @@ On Windows, where `start.sh` is not available, use:
 $env:SOUVENIR_MEDIA_HOME = "D:\Pictures"
 python -m server --host 0.0.0.0 --port 8000 --https
 ```
+
+### GPU backend (auto mask, depth, and splats)
+
+Auto Mask, automatic depth generation, and Splat generation do not run on the
+Souvenir computer. They are sent to a ComfyUI server on the local network, by
+default `http://delphi:8188`. Set `SOUVENIR_COMFYUI_URL` to use another host, and
+run `python scripts/install_comfyui_models.py` once to verify or download the
+required models on that host. See the
+[ComfyUI backend guide](comfyui-backend.md) for details.
+
+If the backend is unavailable, manual mask drawing and all other media features
+still work; auto mask/depth/splat requests fail with an error in the panel
+status.
 
 The terminal stays open while the server runs. Find the computer's LAN IP
 address, such as `192.168.1.42`, and open
@@ -199,10 +213,11 @@ The title bar offers three ways to open Souvenir:
   and the portal reports the number queued.
 
   Both toggles persist per browser; generation runs from the server's
-  background workers and feeds the same `.souvenir-depth` and `.souvenir-masks`
-  stores used by in-app ADM and Auto Mask, so the results are ready whenever
-  that media is opened afterward. The **Background generation resolution**
-  setting governs the inference size for these upload-time jobs too.
+  background workers, which forward each job to the configured ComfyUI GPU
+  backend, and feeds the same `.souvenir-depth` and `.souvenir-masks` stores
+  used by in-app ADM and Auto Mask, so the results are ready whenever that media
+  is opened afterward. The **Background generation resolution** setting governs
+  the inference size for these upload-time jobs too.
 - **Browse mode** opens a conventional desktop media browser.
 - **Desktop preview** runs the spatial gallery scene with mouse input.
 - **Enter passthrough** requests immersive AR and the browser's passthrough and
@@ -210,57 +225,78 @@ The title bar offers three ways to open Souvenir:
 
 ### Browse mode
 
-Browse mode lists images, videos, and reachable subfolders from the folders
-selected on the Portal. If no folders are selected, the full media home remains
-available. Use the breadcrumbs or **Up one folder** to navigate, and use the
-Sort and Show controls to reorder the current folder or limit it to images or
-videos.
+Browse mode lists images, videos, animated GIFs, and reachable subfolders from
+the folders selected on the Portal. If no folders are selected, the full media
+home remains available. Use the breadcrumbs or the **↑** button to navigate, and
+use the Sort, Show, and Tags controls to reorder the current folder or filter it
+by media type or applied-tag count.
 
-Select one item by clicking its thumbnail. Hold Ctrl (Windows/Linux) or Command
-(macOS) to toggle additional items, or Shift-click to select a range. **Select
-all** selects the visible media in the current folder. Large folders are split
-into pages of 100 items (up to 500 in a folder); use **Prev/Next** to move
-between pages. Only the first 500 entries are available; additional items are
-not currently paged from the server. The Shared Tags panel
-edits every selected image or video together: checking a tag adds it to all
-selected items, and clearing it removes it from all selected items. A partially
-assigned tag first appears indeterminate.
+Click any thumbnail to open it immediately in the full-screen viewer. The grid
+keeps almost all of the window for thumbnails; file names appear over a
+thumbnail when it is hovered or focused. The **⛶** button in the header or the
+viewer toggles browser fullscreen for the browse workspace.
 
-Choose **Preview** to open a file. Videos use the browser's standard playback
-controls. Images start fitted to the window and support:
+To edit tags in bulk, press **Select** (or Ctrl-click / Command-click, or
+Shift-click for a range) and choose thumbnails. The tag drawer edits every
+selected image or video together: checking a tag adds it to all selected items,
+and clearing it removes it from all selected items. A partially assigned tag
+first appears indeterminate. **Select all** selects the visible media in the
+current folder. Large folders are split into pages of 100 items (up to 500 in a
+folder); use the **‹**/**›** buttons to move between pages.
+
+The full-screen viewer fits media to the window, fills the surrounding space
+with a blurred copy of the same media, and supports:
 
 - the **+**, **-**, and **Fit** controls;
 - mouse-wheel zoom centered on the pointer;
-- pointer or touch drag to pan a zoomed image;
+- pointer or touch drag to pan a zoomed image or video;
 - two-finger pinch zoom and pan;
-- Left/Right Arrow to move through the current media results; and
+- Left/Right Arrow to move through the current media results;
 - `0` to fit, `+`/`-` to zoom, and Escape to close.
 
-Use the back arrow in the Browse mode title bar, or press Escape outside a
-preview, to return to the Portal.
+Animated GIFs play in place. Videos autoplay when opened and loop by default.
+Their standard playback controls remain available, along with a **Loop** toggle
+and a speed selector from 0.25× to 2×. Each video remembers its own speed in this
+browser; reopening that video restores it.
+
+While an item is open, its path is added to the page address as the `media`
+parameter. Copying that address and opening it in another window reopens the
+same item in the full-screen viewer.
+
+The **#** side button in the viewer opens the tag pills applied to the current
+item. Choosing a pill opens another random item from anywhere in the media home
+that has the same tag. If no other item has that tag, the viewer says so. Use the
+back arrow in the Browse mode header, or press Escape outside the viewer, to
+return to the Portal.
 
 ### Tagging mode
 
 The **Tag your memories** button on the Portal opens the full-screen tagging
 mode: a 3×3 grid of the least-tagged pictures and videos from your selected
-folders. The current tag is shown at the top; click the cells that match it.
-Choosing **Next tag →** applies the grid's tag assignments to the server
-immediately before showing the next tag, so your progress is saved even if you
-leave before finishing every tag. Once every tag has been applied to a batch,
-the batch is saved and the next batch loads.
+folders. The grid fills almost the entire window; the compact header keeps the
+current tag, remaining count, and **Next tag →** control within reach. Choosing
+**Next tag →** applies the grid's tag assignments to the server immediately
+before showing the next tag, so your progress is saved even if you leave before
+finishing every tag. Once every tag has been applied to a batch, the batch is
+saved and the next batch loads.
 
-The header's **Max tags** toggle restricts the grid to pictures and videos that
-currently have **one or fewer tags**, so you can focus on unfinished items.
-Toggling it reloads the challenge pool; the current session restarts with the
-matching media only.
+Use the **⛶** button to enter browser fullscreen. The **Stats** button opens a
+floating drawer with timers, records, combo, score, commentary, Max tags, and
+Delete Picture controls without reducing the grid size. Press **Stats** again or
+Escape to close the drawer.
 
-The header's **Delete Picture** control toggles delete mode. With delete mode
-on, clicking a picture or video moves it to
-`<media home>/.trashcan` and the grid refills from the remaining pool. Tag
-selections already made on the other cells stay intact. Click **Delete
-Picture** again (or press **Next tag →**) to return to normal tagging. Deleted
-media disappears from the gallery and all media APIs; the `.trashcan` folder is
-internal and can be inspected or restored from the media home on the computer.
+The **Max tags** toggle restricts the grid to pictures and videos that currently
+have **one or fewer tags**, so you can focus on unfinished items. Toggling it
+reloads the challenge pool; the current session restarts with the matching media
+only.
+
+The **Delete Picture** control toggles delete mode. With delete mode on, clicking
+a picture or video moves it to `<media home>/.trashcan` and the grid refills from
+the remaining pool. Tag selections already made on the other cells stay intact.
+Click **Delete Picture** again (or press **Next tag →**) to return to normal
+tagging. Deleted media disappears from the gallery and all media APIs; the
+`.trashcan` folder is internal and can be inspected or restored from the media
+home on the computer.
 
 ## 3. Hand controls
 
@@ -299,6 +335,12 @@ The high-resolution **PANEL CONTROLS** window below the gallery contains:
   disabled when the server has no commentary sounds.
 - **Snapshot** saves the current scene into a numbered slot, and the eight
   numbered buttons beside it select or update those snapshots.
+- **Shuffle** replaces the media on every open panel at once. Each panel
+  independently draws a random item that carries all of the tags on that
+  panel's current media, chosen from every Portal-enabled folder rather than
+  only the current folder. Candidates may carry extra tags. Minimized panels
+  are left alone, no two panels receive the same media, and shuffled videos
+  start playing.
 
 Pinch and drag an empty part of its title bar/background to move and reorient
 the window. In desktop preview, pointer-drag the title bar. Dragging action
@@ -467,22 +509,52 @@ editor stops that panel's slideshow; changing media cancels an unfinished edit
 instead of saving it to the wrong file.
 
 Auto Mask is available for pictures only, but applied masks work with both
-pictures and videos. To reduce GPU memory and processing time, the server runs
-segmentation on an aspect-preserving copy no larger than 512 pixels on either
-axis and whose width and height are multiples of 32, restores the generated mask
-to the source picture dimensions, stores a binary mask, and stores a blurred
-version generated from that binary mask using the saved blur value. The client
-uses the blurred mask for display and the binary mask while editing. The server
-stores normalized mask PNGs and blur metadata under
-`<media home>/.souvenir-masks/`. This internal folder is not exposed in the
-gallery. Include it when backing up the media home if you want to preserve
-masks. Once saved, a mask is loaded automatically whenever that media appears
-in any existing or new panel. New panels apply masks by default; use **Mask** to
-turn one off locally without deleting the shared server mask.
+pictures and videos. The server sends an aspect-preserving copy, no larger than
+512 pixels on either axis and with width and height in multiples of 32, to the
+configured ComfyUI GPU backend. It restores the returned BiRefNet mask to the
+source picture dimensions, stores a binary mask, and stores a blurred version
+generated from that binary mask using the saved blur value. The client uses the
+blurred mask for display and the binary mask while editing. The server stores
+normalized mask PNGs and blur metadata under `<media home>/.souvenir-masks/`.
+This internal folder is not exposed in the gallery. Include it when backing up
+the media home if you want to preserve masks. Once saved, a mask is loaded
+automatically whenever that media appears in any existing or new panel. New
+panels apply masks by default; use **Mask** to turn one off locally without
+deleting the shared server mask. If the ComfyUI backend cannot be reached, the
+panel reports the generation error and leaves the current mask unchanged.
 
-For generated image depth data, open panel **Options** and choose
-**Delete depth** in the depth section to remove the saved depth map and turn off
-3D mode for that media.
+Automatic depth fields are generated on the same ComfyUI backend (Depth
+Anything 3) and saved in `.souvenir-depth`. For generated image depth data, open
+panel **Options** and choose **Delete depth** in the depth section to remove the
+saved depth map and turn off 3D mode for that media. A failed depth request is
+reported in the panel and can be retried once the backend is available.
+
+### Splat mode
+
+A picture can also be displayed as a 3D gaussian splat instead of a depth-mapped
+image. Open panel **Options** and choose **Splat**:
+
+- If a splat already exists, the panel switches to it immediately.
+- If not, choose **Generate** in the prompt. Souvenir automatically masks the
+  main subject with BiRefNet, sends the image to TripoSplat on the ComfyUI
+  backend, and replaces the flat image with the splat when it completes. The
+  generated mask is saved for the picture unless a manual mask already exists
+  (manual edits are preserved).
+- Generation typically takes two to three minutes and is queued behind other
+  ComfyUI work. The panel shows a pulsing outline while it runs. Choosing
+  **Splat** again while it is generating cancels the request; choosing it after
+  completion turns the splat display off.
+- **Splat** and **3D Mode** are mutually exclusive. Enabling one turns the other
+  off for that panel.
+- Use **Delete splat** in the options depth section to remove the stored splat
+  and return the panel to the flat image.
+
+The splat is shown in the same panel as the picture and moves, rotates, and
+scales with the panel like any other media. Splats are rendered only when
+needed; the first splat load also downloads the renderer. The
+**Splat generation resolution** portal setting controls the uploaded long edge
+(default 1024 px). Stored splats live under `<media home>/.souvenir-splats/`,
+are hidden from the gallery, and should be included in media-home backups.
 
 ## 6. Browse media
 

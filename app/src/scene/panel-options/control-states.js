@@ -24,6 +24,7 @@ function computeActive(action, state) {
     maskEnabled,
     maskAvailable,
     admEnabled,
+    splatEnabled,
     softDepthEnabled,
     fadeDepthEnabled,
     focusBlurEnabled,
@@ -38,6 +39,7 @@ function computeActive(action, state) {
   } = state;
   if (action === "toggle-mask") return Boolean(maskEnabled && maskAvailable);
   if (action === "toggle-3d-mode") return Boolean(admEnabled);
+  if (action === "toggle-splat-mode") return Boolean(splatEnabled);
   if (action === "toggle-soft-depth") return Boolean(softDepthEnabled);
   if (action === "toggle-fade-depth") return Boolean(fadeDepthEnabled);
   if (action === "toggle-focus-blur") return Boolean(focusBlurEnabled);
@@ -56,15 +58,19 @@ function computeActive(action, state) {
 }
 
 function computeInactive(action, state) {
-  const { mediaType, mediaLoaded, lightingActive } = state;
+  const { mediaType, mediaLoaded, lightingActive, admPromptVisible = false, splatPromptVisible = false } = state;
+  const mediaReady = mediaType === "image" && mediaLoaded;
   return (action === "toggle-mask" && !state.maskAvailable)
-    || (action === "edit-erase-mask" && !mediaLoaded)
+    || (action === "edit-erase-mask" && (!mediaLoaded || state.splatEnabled))
     || (action === "toggle-3d-mode" && mediaType !== "image")
+    || (action === "toggle-splat-mode" && mediaType !== "image")
     || (action === "delete-depth-mask" && (mediaType !== "image" || !mediaLoaded))
+    || (action === "delete-splat" && !mediaReady)
     || ((action === "toggle-soft-depth" || action === "toggle-fade-depth" || action === "toggle-focus-blur")
       && (mediaType !== "image" || !mediaLoaded))
     || (isLightingControl(action) && !lightingActive)
-    || state.admPromptVisible;
+    || admPromptVisible
+    || splatPromptVisible;
 }
 
 /**
@@ -76,7 +82,9 @@ export function applyControlStates(content, {
   mediaType,
   maskEnabled,
   admEnabled,
+  splatEnabled,
   admPromptVisible,
+  splatPromptVisible,
   softDepthEnabled,
   fadeDepthEnabled,
   focusBlurEnabled,
@@ -96,7 +104,9 @@ export function applyControlStates(content, {
     mediaType,
     maskEnabled,
     admEnabled,
+    splatEnabled,
     admPromptVisible,
+    splatPromptVisible,
     softDepthEnabled,
     fadeDepthEnabled,
     focusBlurEnabled,
@@ -109,7 +119,7 @@ export function applyControlStates(content, {
     slideshowShuffle,
     slideshowRepeat,
     depthAvailable,
-    lightingActive: admEnabled && mediaType === "image" && mediaLoaded && !admPromptVisible,
+    lightingActive: admEnabled && mediaType === "image" && mediaLoaded && !admPromptVisible && !splatPromptVisible,
   };
   for (const control of content.children) {
     const action = control.userData?.action;

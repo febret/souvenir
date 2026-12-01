@@ -65,6 +65,9 @@ export function saveLayout(
     if (Array.isArray(value.tagPlaylist) && value.tagPlaylist.length) {
       serialized.tagPlaylist = value.tagPlaylist;
     }
+    if (value.shuffleItem) {
+      serialized.shuffleItem = value.shuffleItem;
+    }
     serializedRuntime[panelId] = serialized;
   }
   storage.setItem(

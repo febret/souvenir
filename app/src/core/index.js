@@ -2,6 +2,8 @@ export * from "./settings.js";
 export * from "./media.js";
 export * from "./media-display.js";
 export * from "./playlist.js";
+export * from "./shuffle.js";
+export * from "./splat.js";
 export * from "./panel-store.js";
 export * from "./store.js";
 export * from "./slideshow.js";

@@ -14,6 +14,11 @@
     #0b1113;
 }
 
+.tagging-shell:fullscreen {
+  width: 100vw;
+  height: 100vh;
+}
+
 .tagging-shell::before {
   position: absolute;
   inset: 0;
@@ -68,13 +73,16 @@
 /* ─── Header ─────────────────────────────────────────────────────────── */
 
 .tagging-header {
+  position: relative;
+  z-index: 7;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 14px 20px 10px;
+  gap: 8px;
+  padding: 7px 10px;
   border-bottom: 1px solid rgba(190, 221, 209, 0.1);
   flex-shrink: 0;
   min-width: 0;
+  background: rgba(6, 12, 13, 0.72);
 }
 
 .tagging-exit {
@@ -84,21 +92,21 @@
 .tagging-heading {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
 }
 
 .tagging-kicker {
   color: #72e8a5;
-  font-size: 0.62rem;
+  font-size: 0.55rem;
   font-weight: 750;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
 }
 
 .tagging-title {
-  font-size: 1.05rem;
+  font-size: 0.9rem;
   font-weight: 680;
   margin: 0;
   letter-spacing: -0.02em;
@@ -108,50 +116,90 @@
   text-overflow: ellipsis;
 }
 
+.tagging-header-button {
+  flex: 0 0 auto;
+  min-height: 36px;
+  border: 1px solid rgba(159, 205, 183, 0.28);
+  border-radius: 9px;
+  padding: 0 11px;
+  color: #dff7eb;
+  background: rgba(12, 23, 23, 0.8);
+  cursor: pointer;
+  font-size: 0.74rem;
+  font-weight: 700;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.tagging-header-button:hover {
+  border-color: rgba(114, 232, 165, 0.6);
+  background: rgba(24, 48, 38, 0.9);
+}
+
+.tagging-header-button.is-active {
+  border-color: #72e8a5;
+  color: #061710;
+  background: #72e8a5;
+}
+
+.tagging-fullscreen {
+  width: 38px;
+  padding: 0;
+  font-size: 1rem;
+}
+
 .tagging-session-hud {
-  display: grid;
-  grid-template-columns: minmax(220px, 1fr) 2fr;
-  gap: 12px;
-  padding: 10px 20px 8px;
-  border-bottom: 1px solid rgba(190, 221, 209, 0.12);
+  position: absolute;
+  z-index: 6;
+  top: 64px;
+  right: 10px;
+  width: min(820px, calc(100vw - 20px));
+  max-height: calc(100vh - 80px);
+  overflow: auto;
+  border: 1px solid rgba(159, 205, 183, 0.26);
+  border-radius: 14px;
+  padding: 8px;
   background:
-    radial-gradient(circle at 10% 0%, rgba(114, 232, 165, 0.18), transparent 28%),
-    linear-gradient(180deg, rgba(10, 16, 18, 0.92) 0%, rgba(7, 12, 14, 0.6) 100%);
+    radial-gradient(circle at 10% 0%, rgba(114, 232, 165, 0.12), transparent 34%),
+    rgba(7, 12, 14, 0.98);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
 }
 
 .tagging-remaining-panel {
+  flex: 0 1 220px;
+  min-width: 150px;
+  max-width: 240px;
   border: 1px solid rgba(95, 194, 148, 0.35);
-  border-radius: 16px;
-  padding: 12px 14px;
+  border-radius: 10px;
+  padding: 5px 10px;
   background:
     radial-gradient(circle at 12% 20%, rgba(114, 232, 165, 0.22), transparent 34%),
     linear-gradient(180deg, rgba(9, 22, 18, 0.92) 0%, rgba(8, 15, 18, 0.9) 100%);
   box-shadow:
     inset 0 0 0 1px rgba(255, 255, 255, 0.03),
-    0 0 0 1px rgba(114, 232, 165, 0.07),
-    0 16px 34px rgba(0, 0, 0, 0.3);
+    0 0 0 1px rgba(114, 232, 165, 0.07);
 }
 
 .tagging-remaining-text {
-  margin: 0 0 10px;
+  margin: 0 0 4px;
   color: #d7fff1;
-  font-size: 0.86rem;
+  font-size: 0.64rem;
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   text-shadow: 0 0 14px rgba(114, 232, 165, 0.2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tagging-remaining-track {
-  height: 20px;
+  height: 8px;
   border: 1px solid rgba(160, 218, 192, 0.2);
   border-radius: 999px;
   background:
     linear-gradient(180deg, rgba(190, 221, 209, 0.08), rgba(17, 30, 28, 0.55));
   overflow: hidden;
-  box-shadow:
-    inset 0 3px 6px rgba(0, 0, 0, 0.35),
-    0 0 0 1px rgba(255, 255, 255, 0.02);
+  box-shadow: inset 0 3px 6px rgba(0, 0, 0, 0.35);
 }
 
 .tagging-remaining-fill {
@@ -379,32 +427,20 @@
 
 /* ─── Tag bar ────────────────────────────────────────────────────────── */
 
-.tagging-tag-bar {
-  display: flex;
-  align-items: stretch;
-  gap: 12px;
-  padding: 14px 20px 10px;
-  background:
-    linear-gradient(180deg, rgba(4, 10, 12, 0.4), rgba(0, 0, 0, 0.22));
-  border-bottom: 1px solid rgba(190, 221, 209, 0.07);
-  flex-shrink: 0;
-  min-width: 0;
-}
-
 .tagging-tag-info {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 260px;
+  min-width: 150px;
   position: relative;
   overflow: hidden;
   border: 1px solid rgba(190, 221, 209, 0.22);
-  border-radius: 14px;
-  padding: 10px 14px;
+  border-radius: 10px;
+  padding: 5px 12px;
   background:
     radial-gradient(circle at 15% 15%, rgba(114, 232, 165, 0.24), transparent 42%),
     rgba(8, 14, 16, 0.88);
   box-shadow:
     inset 0 0 0 1px rgba(255, 255, 255, 0.03),
-    0 12px 28px rgba(0, 0, 0, 0.3);
+    0 8px 20px rgba(0, 0, 0, 0.3);
 }
 
 .tagging-tag-info::before {
@@ -433,9 +469,9 @@
 }
 
 .tagging-tag-label {
-  font-size: clamp(1.05rem, 4.5vw, 1.55rem);
+  font-size: clamp(0.82rem, 1.4vw, 1.05rem);
   font-weight: 750;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
   color: #f3f7f4;
   white-space: nowrap;
   overflow: hidden;
@@ -457,9 +493,9 @@
 }
 
 .tagging-tag-progress {
-  margin-top: 4px;
+  margin-top: 1px;
   color: #8aada0;
-  font-size: 0.74rem;
+  font-size: 0.62rem;
   font-weight: 600;
   position: relative;
   z-index: 1;
@@ -473,13 +509,13 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 10px 20px;
+  padding: 8px 16px;
   border: none;
-  border-radius: 10px;
+  border-radius: 9px;
   background: linear-gradient(135deg, #3a9e6a 0%, #4fc88a 100%);
   color: #061710;
   font-weight: 750;
-  font-size: 0.9rem;
+  font-size: 0.82rem;
   cursor: pointer;
   transition: transform 0.12s, box-shadow 0.12s, opacity 0.15s;
   box-shadow: 0 4px 18px rgba(79, 200, 138, 0.35);
@@ -507,10 +543,10 @@
   flex: 1;
   overflow: hidden auto;
   overscroll-behavior: contain;
-  padding: 16px 20px;
+  padding: 6px 8px 8px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 6px;
   min-height: 0;
 }
 
@@ -526,7 +562,7 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   grid-auto-rows: minmax(0, 1fr);
-  gap: 10px;
+  gap: 6px;
   overflow: hidden;
   min-height: 0;
   min-width: 0;
@@ -714,13 +750,20 @@
 /* ─── Status bar ─────────────────────────────────────────────────────── */
 
 .tagging-status {
-  padding: 6px 20px 10px;
+  position: absolute;
+  z-index: 4;
+  bottom: 12px;
+  left: 50%;
+  max-width: min(720px, calc(100vw - 24px));
+  transform: translateX(-50%);
+  border: 1px solid rgba(114, 232, 165, 0.24);
+  border-radius: 999px;
+  padding: 6px 14px;
   color: #72e8a5;
-  font-size: 0.78rem;
+  background: rgba(7, 14, 12, 0.9);
+  font-size: 0.74rem;
   font-weight: 600;
   text-align: center;
-  min-height: 28px;
-  flex-shrink: 0;
   animation: tagging-status-pulse 2s ease infinite;
 }
 
@@ -938,8 +981,8 @@
 /* ─── Responsive ─────────────────────────────────────────────────────── */
 
 @media (max-width: 1100px) {
-  .tagging-session-hud {
-    grid-template-columns: minmax(200px, 0.9fr) 1.6fr;
+  .tagging-heading {
+    display: none;
   }
 
   .tagging-stats {
@@ -948,93 +991,95 @@
 }
 
 @media (max-width: 860px) {
-  .tagging-session-hud {
-    grid-template-columns: 1fr;
-  }
-
   .tagging-stats {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .tagging-remaining-panel {
+    flex-basis: 160px;
   }
 }
 
 @media (max-width: 640px) {
   .tagging-header {
-    gap: 10px;
-    padding: 10px 12px 8px;
-  }
-
-  .tagging-kicker {
-    font-size: 0.58rem;
-  }
-
-  .tagging-title {
-    font-size: 0.95rem;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 8px;
   }
 
   .tagging-session-hud {
-    gap: 8px;
-    padding: 8px 12px 6px;
-  }
-
-  .tagging-remaining-panel {
-    padding: 10px 12px;
+    padding: 6px;
     border-radius: 12px;
   }
 
+  .tagging-remaining-panel {
+    flex: 1 1 130px;
+    min-width: 110px;
+    padding: 4px 8px;
+    border-radius: 9px;
+  }
+
   .tagging-remaining-text {
-    margin-bottom: 8px;
-    font-size: 0.76rem;
-  }
-
-  .tagging-remaining-track {
-    height: 14px;
-  }
-
-  .tagging-stats {
-    gap: 6px;
-  }
-
-  .tagging-stat-card {
-    padding: 6px 8px;
-    border-radius: 10px;
-  }
-
-  .tagging-stat-card span {
+    margin-bottom: 3px;
     font-size: 0.58rem;
   }
 
-  .tagging-stat-card strong {
-    font-size: 0.78rem;
-  }
-
-  .tagging-tag-bar {
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 10px 12px 8px;
+  .tagging-remaining-track {
+    height: 7px;
   }
 
   .tagging-tag-info {
-    flex: 1 1 100%;
-    padding: 8px 12px;
+    flex: 1 1 150px;
+    padding: 4px 10px;
   }
 
   .tagging-next-btn {
-    flex: 1 1 100%;
-    min-height: 44px;
-    padding: 12px 16px;
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 7px 12px;
+    font-size: 0.76rem;
+  }
+
+  .tagging-header-button {
+    min-height: 34px;
+    padding: 0 8px;
+    font-size: 0.68rem;
+  }
+
+  .tagging-fullscreen {
+    width: 34px;
+  }
+
+  .tagging-stats {
+    gap: 5px;
+  }
+
+  .tagging-stat-card {
+    padding: 5px 7px;
+    border-radius: 9px;
+  }
+
+  .tagging-stat-card span {
+    font-size: 0.56rem;
+  }
+
+  .tagging-stat-card strong {
+    font-size: 0.75rem;
   }
 
   .tagging-grid-area {
-    padding: 10px 12px;
-    gap: 8px;
+    padding: 4px 5px 6px;
+    gap: 4px;
   }
 
   .tagging-grid {
-    gap: 8px;
+    gap: 4px;
   }
 
   .tagging-status {
-    padding: 4px 12px 8px;
+    bottom: 8px;
+    padding: 5px 10px;
+    font-size: 0.68rem;
   }
 
   .tagging-exit-summary {
@@ -1058,9 +1103,9 @@
 
 @media (orientation: portrait) {
   .tagging-grid {
-    /* Size to content instead of shrinking into leftover flex space, so
-       every row keeps a usable height; .tagging-grid-area scrolls instead. */
-    flex: 0 0 auto;
+    /* Keep every row usable, but let the grid consume the available height
+       when it can; .tagging-grid-area scrolls if three rows cannot fit. */
+    flex: 1 1 auto;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     grid-auto-rows: minmax(200px, 1fr);
     overflow: visible;

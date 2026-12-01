@@ -98,6 +98,7 @@ export function createPanel({ id, ...overrides } = {}) {
     minimized,
     maskEnabled: overrides.maskEnabled !== false,
     admEnabled: Boolean(overrides.admEnabled),
+    splatEnabled: Boolean(overrides.splatEnabled),
     depthIntensity: depthIntensity(overrides.depthIntensity),
     saveMode,
     slideshowMode: normalizeSlideshowMode(overrides.slideshowMode),
@@ -153,6 +154,7 @@ export function buildClonePanelPayload(source = {}) {
     minimized: false,
     maskEnabled: source.maskEnabled !== false,
     admEnabled: Boolean(source.admEnabled),
+    splatEnabled: Boolean(source.splatEnabled),
     depthIntensity: depthIntensity(source.depthIntensity),
     saveMode,
     slideshowMode: normalizeSlideshowMode(source.slideshowMode),
@@ -452,6 +454,14 @@ export function createPanelStore({ panels = [], focusedId = null, media, idFacto
       if (!current) return null;
       if (current.admEnabled === Boolean(enabled)) return copy(current);
       const panel = updatePanel(id, (item) => { item.admEnabled = Boolean(enabled); });
+      emit({ type: "panel", panelIds: [id] });
+      return copy(panel);
+    },
+    setSplatEnabled(id, enabled) {
+      const current = state.panels.find((panel) => panel.id === id);
+      if (!current) return null;
+      if (current.splatEnabled === Boolean(enabled)) return copy(current);
+      const panel = updatePanel(id, (item) => { item.splatEnabled = Boolean(enabled); });
       emit({ type: "panel", panelIds: [id] });
       return copy(panel);
     },

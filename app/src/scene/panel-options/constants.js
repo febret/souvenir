@@ -72,6 +72,7 @@ export const OPTIONS_ROW = [
   ["Mask", "toggle-mask"],
   ["Edit BG", "edit-erase-mask"],
   ["3D Mode", "toggle-3d-mode"],
+  ["Splat", "toggle-splat-mode"],
 ];
 
 export const DEPTH_EFFECT_BUTTONS = [
